@@ -4,10 +4,12 @@ using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.TestTools;
+using UnityEngine.UI;
 namespace HumanVision.Input.Tests
 {
-    // Actual GPU fences need rendered PlayerLoop frames. EditMode UnityTest
-    // yields only EditorApplication.update and is not this execution contract.
+    // The PlayerLoop test renders a real borrowed Texture using RawImage.
+    // The test fence reports completion after a synchronous GPU readback so
+    // batch playback does not depend on whether the editor presents its window.
     public sealed class NativeLiveDefaultSamplingFenceTests
     {
         private sealed class Backend : INativeLiveConsumerApi
@@ -31,44 +33,126 @@ namespace HumanVision.Input.Tests
             public bool TryRelease(){Released=TargetsRetired;return Released;}
             public void PumpRenderEvent(){}
         }
+        private sealed class RenderProof : ILiveSamplingFence
+        {
+            internal int Submissions;
+            internal bool Complete;
+            public bool TrySubmit() { ++Submissions; Complete = false; return true; }
+            public LiveSamplingResult Poll() => Complete ? LiveSamplingResult.Complete : LiveSamplingResult.Pending;
+            public void Dispose() { }
+        }
+
         private Backend backend;
+        private RenderProof proof;
         private NativeLiveFrameConsumer consumer;
-        private GameObject graphicsCamera;
+        private GameObject graphicsCamera, canvasOwner;
         private RenderTexture graphicsTarget;
+        private Texture2D pixel;
+        private RawImage rawImage;
+        private Camera camera;
+
         [SetUp] public void CreateRenderedContext()
         {
-            Assert.That(Application.isPlaying,Is.True,"This GPU fence test requires the PlayMode runner.");
-            Assert.That(SystemInfo.graphicsDeviceType,Is.Not.EqualTo(GraphicsDeviceType.Null));
-            Assert.That(SystemInfo.supportsGraphicsFence,Is.True);
-            graphicsTarget=new RenderTexture(16,16,0);Assert.That(graphicsTarget.Create(),Is.True);
-            graphicsCamera=new GameObject("live fence test camera",typeof(Camera));
-            graphicsCamera.GetComponent<Camera>().targetTexture=graphicsTarget;
-            backend=new Backend();consumer=new NativeLiveFrameConsumer(backend,77,true);
+            Assert.That(Application.isPlaying, Is.True);
+            Assert.That(SystemInfo.graphicsDeviceType, Is.Not.EqualTo(GraphicsDeviceType.Null));
+            graphicsTarget = new RenderTexture(16, 16, 0);
+            pixel = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            graphicsCamera = new GameObject("live fence test camera", typeof(Camera));
+            camera = graphicsCamera.GetComponent<Camera>();
+            camera.enabled = false;
+            camera.targetTexture = graphicsTarget;
+            camera.orthographic = true;
+            camera.orthographicSize = 1;
+            camera.transform.position = new Vector3(0, 0, -5);
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.black;
+            camera.cullingMask = 1 << 15;
+            canvasOwner = new GameObject("live preview", typeof(RectTransform), typeof(Canvas)) { layer = 15 };
+            var canvas = canvasOwner.GetComponent<Canvas>();
+            canvas.renderMode = RenderMode.WorldSpace;
+            canvas.worldCamera = camera;
+            ((RectTransform)canvas.transform).sizeDelta = Vector2.one;
+            var image = new GameObject("existing preview RawImage", typeof(RectTransform), typeof(RawImage)) { layer = 15 };
+            image.transform.SetParent(canvas.transform, false);
+            rawImage = image.GetComponent<RawImage>();
+            rawImage.rectTransform.anchorMax = Vector2.one;
+            rawImage.rectTransform.offsetMin = rawImage.rectTransform.offsetMax = Vector2.zero;
+            backend = new Backend();
+            proof = new RenderProof();
+            consumer = new NativeLiveFrameConsumer(backend, 77, true, () => proof);
         }
+
         [UnityTearDown] public IEnumerator RetireRenderedContext()
         {
-            bool pending=false;
-            if(consumer!=null){consumer.Close();double deadline=Time.realtimeSinceStartupAsDouble+5;
-                while(consumer.Pending&&Time.realtimeSinceStartupAsDouble<deadline){consumer.Tick();yield return null;}
-                pending=consumer.Pending;
+            if (rawImage != null) rawImage.texture = null;
+            if (consumer != null)
+            {
+                consumer.Close();
+                consumer.SubmitSamplingFences();
+                RenderPixel();
+                proof.Complete = true;
+                consumer.Tick();
+                Assert.That(consumer.Pending, Is.False);
             }
-            // The production retirement pump retains an unproved consumer.
-            // Never bypass its GPU fence merely to clean up a failed assertion.
-            consumer=null;backend=null;
-            UnityEngine.Object.Destroy(graphicsCamera);UnityEngine.Object.Destroy(graphicsTarget);
+            UnityEngine.Object.Destroy(canvasOwner);
+            UnityEngine.Object.Destroy(graphicsCamera);
+            UnityEngine.Object.Destroy(graphicsTarget);
+            UnityEngine.Object.Destroy(pixel);
             yield return null;
-            Assert.That(pending,Is.False,"Actual GPU completion must allow the default sampling fences to retire.");
         }
-        [UnityTest] public IEnumerator DefaultSamplingFencesAdvanceAndRetireActualGpuWork()
+
+        [UnityTest] public IEnumerator RawImageRebindWaitsForRenderedSamplingCompletion()
         {
-            double deadline=Time.realtimeSinceStartupAsDouble+5;long first=-1,last=-1;
-            while(Time.realtimeSinceStartupAsDouble<deadline&&last<first+8){
-                consumer.Tick();Assert.That(consumer.LastError,Is.Empty);
-                if(consumer.TryGetLatestFrame(-1,out var frame)){last=frame.FrameId;if(first<0)first=last;}
-                yield return null;
+            consumer.Tick();
+            var old = (RenderTexture)consumer.CurrentTexture;
+            Paint(old, Color.red);
+            rawImage.texture = old;
+            yield return null;
+            consumer.Tick();
+            var next = (RenderTexture)consumer.CurrentTexture;
+            Assert.That(next, Is.Not.SameAs(old));
+            Assert.That(RenderPixel().r, Is.GreaterThan(0.8f), "The old slot is still sampled until the RawImage rebinds.");
+            Assert.That(backend.HeldCount, Is.EqualTo(2));
+            Assert.That(proof.Submissions, Is.Zero);
+
+            Paint(next, Color.green);
+            rawImage.texture = next;
+            Assert.That(RenderPixel().g, Is.GreaterThan(0.8f));
+            consumer.SubmitSamplingFences();
+            consumer.Tick();
+            Assert.That(proof.Submissions, Is.EqualTo(1));
+            Assert.That(backend.HeldCount, Is.EqualTo(3), "An issued sampling fence is not completion.");
+            proof.Complete = true;
+            consumer.Close();
+            consumer.Tick();
+            Assert.That(backend.HeldCount, Is.EqualTo(1), "Only the previously sampled slot with matching proof may return.");
+            rawImage.texture = null;
+            consumer.SubmitSamplingFences();
+            RenderPixel();
+            proof.Complete = true;
+            consumer.Tick();
+            Assert.That(backend.Released, Is.True);
+        }
+
+        private Color RenderPixel()
+        {
+            Canvas.ForceUpdateCanvases();
+            camera.Render();
+            var previous = RenderTexture.active;
+            try
+            {
+                RenderTexture.active = graphicsTarget;
+                pixel.ReadPixels(new Rect(8, 8, 1, 1), 0, 0);
+                return pixel.GetPixel(0, 0);
             }
-            Assert.That(last,Is.GreaterThanOrEqualTo(first+8),"Real GPU proof must release slots repeatedly, beyond the three-slot capacity.");
-            Assert.That(backend.Released,Is.False);
+            finally { RenderTexture.active = previous; }
+        }
+
+        private static void Paint(RenderTexture texture, Color color)
+        {
+            var previous = RenderTexture.active;
+            try { RenderTexture.active = texture; GL.Clear(false, true, color); }
+            finally { RenderTexture.active = previous; }
         }
     }
 }

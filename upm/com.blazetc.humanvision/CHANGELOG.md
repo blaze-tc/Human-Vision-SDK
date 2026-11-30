@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 — 2026-11-30
+
+- 运行时独立预览通过已有插件事件接入有效渲染帧的 Vulkan 采样完成。配套 Input 0.1.2。
+
 ## 0.4.1 — 2026-11-24
 
 - Harden Android Vulkan live preview initialization and device-reset retirement. Disabled preview skips the optional bridge.

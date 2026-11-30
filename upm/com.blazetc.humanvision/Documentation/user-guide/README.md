@@ -2,7 +2,7 @@
 
 # Human Vision SDK 中文使用文档
 
-适用 SDK **0.4.1** / Input **0.1.1**。更新日期 2026-11-24。[版本下载](https://github.com/blaze-tc/Human-Vision-SDK/releases/tag/v0.4.1)
+适用 SDK **0.4.2** / Input **0.1.2**。更新日期 2026-11-30。[版本下载](https://github.com/blaze-tc/Human-Vision-SDK/releases/tag/v0.4.2)
 
 这套文档面向在**新创建的 Unity 项目**中第一次使用 SDK 的开发者。无需先了解模型或原生推理；先学会Start初始化、输入图像和骨骼结果读取，再按需要查接口。
 
@@ -19,13 +19,13 @@
 
 第一次使用按[代码入门引导](FIRST_INSTALL.md)完成安装，然后只需一个空物体和一份脚本。主要示例：
 
-- [SdkBasicUsage.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.1/docs/user-guide/examples/SdkBasicUsage.cs)：无需UI引用；Start中启动初始化，打开相机，在ResultUpdated中读取人物ID与左腕，提供StopSdk关闭协程。
-- [SdkBasicUsageMenu.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.1/docs/user-guide/examples/Editor/SdkBasicUsageMenu.cs)：可选编辑器脚本，复制到Assets/Editor后提供Hierarchy右键创建启动物体菜单。
+- [SdkBasicUsage.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.2/docs/user-guide/examples/SdkBasicUsage.cs)：无需UI引用；Start中启动初始化，打开相机，在ResultUpdated中读取人物ID与左腕，提供StopSdk关闭协程。
+- [SdkBasicUsageMenu.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.2/docs/user-guide/examples/Editor/SdkBasicUsageMenu.cs)：可选编辑器脚本，复制到Assets/Editor后提供Hierarchy右键创建启动物体菜单。
 
-需要显示或打包时再看[可选示例界面与平台构建](DISPLAY_AND_BUILD.md)，其中的[SdkCameraQuickStart.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.1/docs/user-guide/examples/SdkCameraQuickStart.cs)和[SdkSkeletonReader.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.1/docs/user-guide/examples/SdkSkeletonReader.cs)用于预览/Overlay与独立结果消费；它们不是初始化和取数据的必做步骤。
+需要显示或打包时再看[可选示例界面与平台构建](DISPLAY_AND_BUILD.md)，其中的[SdkCameraQuickStart.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.2/docs/user-guide/examples/SdkCameraQuickStart.cs)和[SdkSkeletonReader.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.2/docs/user-guide/examples/SdkSkeletonReader.cs)用于预览/Overlay与独立结果消费；它们不是初始化和取数据的必做步骤。
 
-两个 Git UPM 子目录使用同一个标签 `v0.4.1`。API 表中的类以包源码为准。
+两个 Git UPM 子目录使用同一个标签 `v0.4.2`。API 表中的类以包源码为准。
 
 当前随包Profile关闭真实Hand/Handtip/Thumb推理，32个语义槽位不代表全部为有效观察。模型保留评估/分发资格标记，具体见[第三方说明](../../THIRD_PARTY_NOTICES.md)。历史测量与本次文档检查分开记录，不把安装成功或显示FPS当作持续识别性能。
 
-本次安装和设备验证见[0.4.1 发布报告](../reports/2026-11-24-v041-release.md)，Android CPU/NPU 资源和启动排查见[本地部署](LOCAL_ANDROID_CPU_YOLO.md)。历史版本见[0.4.0 发布报告](../reports/2026-11-24-v040-release.md)及 [SDK 用户文档验证](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.1/docs/reports/2026-10-07-sdk-user-docs-verification.md)。
+本次安装和设备验证见[0.4.2 发布报告](../reports/2026-11-24-v041-release.md)，Android CPU/NPU 资源和启动排查见[本地部署](LOCAL_ANDROID_CPU_YOLO.md)。历史版本见[0.4.0 发布报告](../reports/2026-11-24-v040-release.md)及 [SDK 用户文档验证](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.2/docs/reports/2026-10-07-sdk-user-docs-verification.md)。

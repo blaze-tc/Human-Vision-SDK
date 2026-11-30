@@ -1,6 +1,6 @@
 # Human Vision SDK 安装与接入
 
-SDK **0.4.1** / Input **0.1.1**，Unity **2021.3+**，Windows x64 / Android ARM64。
+SDK **0.4.2** / Input **0.1.2**，Unity **2021.3+**，Windows x64 / Android ARM64。
 官方 Samples 包含 **SDK Settings** 和 **Runtime Prefab Acceptance**。源码和两个 Git UPM 子目录位于同一个 GitHub 仓库。
 
 ## 安装顺序
@@ -8,28 +8,28 @@ SDK **0.4.1** / Input **0.1.1**，Unity **2021.3+**，Windows x64 / Android ARM6
 先安装 Input，等编译完成，再安装 SDK。Input 负责 Camera/Video/RTSP 采集与预览，
 SDK 负责推理、骨骼、跟踪、人数与区域。选择 Git UPM、tgz 或 unitypackage 中的一种方式。
 已有项目先备份配置，更换安装方式时移除原 SDK/Input 副本，避免重复脚本、GUID 与 native 库。
-已有内嵌包的项目在 Unity 关闭后更新 `Packages/com.blazetc.humanvision` 至 0.4.1，同时更新 Input 至 0.1.1，并保留项目配置。Android Vulkan 原图桥修复位于 Input 原生库，两包须成套更新。重新打开 Unity 后，SDK 自动安装桌面 YOLO 配置和图结构。
+已有内嵌包的项目在 Unity 关闭后更新 `Packages/com.blazetc.humanvision` 至 0.4.2，同时更新 Input 至 0.1.2，并保留项目配置。Android Vulkan 原图桥修复位于 Input 原生库，两包须成套更新。重新打开 Unity 后，SDK 自动安装桌面 YOLO 配置和图结构。
 
 Git：Window → Package Manager → + → Add package from git URL，依次添加：
 
 ```text
-https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision.input#v0.4.1
-https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision#v0.4.1
+https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision.input#v0.4.2
+https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision#v0.4.2
 ```
 
 必须显式添加两个 Git 子目录；SDK 的版本依赖不能自动发现另一个 Git 包。
-两包使用同一个发布标签。Input 的实际包版本为 0.1.1。
+两包使用同一个发布标签。Input 的实际包版本为 0.1.2。
 
-离线先导入 `HumanVisionInput-0.1.1.unitypackage`，再导入
-`HumanVisionSDK-0.4.1.unitypackage`。每步等待导入与编译完成。
+离线先导入 `HumanVisionInput-0.1.2.unitypackage`，再导入
+`HumanVisionSDK-0.4.2.unitypackage`。每步等待导入与编译完成。
 离线包将随附资源导入 `Assets/HumanVision/RuntimeData`。Unity 会自动更新运行目录，保留通过校验的本地 Android 资源及其索引。也可通过 **HumanVision → Install Packaged Models** 手动重试。
-UPM tarball 依次安装 `com.blazetc.humanvision.input-0.1.1.tgz` 和
-`com.blazetc.humanvision-0.4.1.tgz`。用附件 `SHA256SUMS.txt` 校验下载内容。
+UPM tarball 依次安装 `com.blazetc.humanvision.input-0.1.2.tgz` 和
+`com.blazetc.humanvision-0.4.2.tgz`。用附件 `SHA256SUMS.txt` 校验下载内容。
 
 ## Android 完整 CPU / NPU 资源
 
 完整本地 SDK 提供 RK3588 NPU 低、中、高三档模型配置。公共 SDK 的 Android 库采用 RKNN-OFF 构建。已安装本地三档资源的项目升级时，备份项目里的资源和构建设置，按本地交付清单核对 Input、SDK 和模型哈希。
-Git UPM 项目接入完整 Android CPU 或 NPU 时，先安装 Input 0.1.1，再用匹配的本地 SDK 0.4.1 替代公共 SDK。安装和配置的具体步骤以本地交付清单为准。
+Git UPM 项目接入完整 Android CPU 或 NPU 时，先安装 Input 0.1.2，再用匹配的本地 SDK 0.4.2 替代公共 SDK。安装和配置的具体步骤以本地交付清单为准。
 本地 SDK 与公共 SDK 使用相同 package id 和 GUID，应替换原 SDK 副本，不能在 UPM SDK 旁再导入一份 Assets SDK 或原生库。使用离线包的项目使用对应布局的本地替代 SDK。若仍在使用 preview.12 的独立 CPU/NPU 补充包，按该版本的配套说明安装。
 详细步骤见[本地 Android 资源部署](Documentation/user-guide/LOCAL_ANDROID_CPU_YOLO.md)。
 

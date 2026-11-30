@@ -1,3 +1,19 @@
+# v0.4.2 正式版
+
+SDK 0.4.2 和 Input 0.1.2 使用同一标签 `v0.4.2`。发布复用现场验收 AAR 中的 Android Input SO，保留现有 Windows 和公开 Android SDK 核心库。公共 Android SDK 使用 RKNN-OFF，完整 RKNN-ON 资源按版本作本地交付。[变更与验证范围](../../upm/com.blazetc.humanvision/Documentation/reports/2026-11-30-v042-release.md)
+
+```powershell
+py -3 tools/package/package_release_snapshot.py --authority tools/package/release-042-authority.json --verify-only
+py -3 tools/package/check_input_package.py --root upm/com.blazetc.humanvision.input
+py -3 tools/maintenance/check_architecture_boundaries.py
+py -3 tools/maintenance/generate_component_catalog.py --check
+py -3 tools/test/verify_upm_git_newlines.py
+py -3 -m unittest discover -s tools/package -p test_package_release_snapshot.py
+py -3 tools/package/package_release_snapshot.py --authority tools/package/release-042-authority.json --output out/releases/v0.4.2-final
+```
+
+确认定向 Unity EditMode、PlayMode、独立原生 Input、真实 UPM 和离线导入。按最终提交和注释标签生成八个公开附件。上传草稿并重新下载校验全部附件后发布正式版。单独记录一加实测、RK3588 客户反馈及各业务流程的验收情况。
+
 # v0.4.1 正式版
 
 SDK 0.4.1 和 Input 0.1.1 同用 `v0.4.1`。Android 原图桥修复随 Input 新库交付，Runtime Prefab Acceptance 的 UGUI 与场景点线随 SDK Samples 交付。公共 Android SDK 为 RKNN-OFF，匹配的完整 RKNN-ON SDK 与私有模型和厂商库走本地交付。[变更与验证范围](../reports/2026-11-24-v041-release.md)

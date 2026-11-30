@@ -1,6 +1,6 @@
 # 技术栈文档
 
-适用 SDK **0.4.1** / Input **0.1.1**，面向 Unity 项目接入。[文档首页](README.md)
+适用 SDK **0.4.2** / Input **0.1.2**，面向 Unity 项目接入。[文档首页](README.md)
 
 ## 1. 整体分层
 
@@ -47,9 +47,9 @@ flowchart TD
 
 | 项目 | 当前版本/作用 | 接入规则 |
 | --- | --- | --- |
-| Input 包 | `com.blazetc.humanvision.input`，`0.1.1` | 先安装，提供图像采集与预览 |
-| SDK 包 | `com.blazetc.humanvision`，`0.4.1` | 后安装，依赖 Input |
-| Git 标签 | `v0.4.1` | 两包使用同一标签，固定源码提交 |
+| Input 包 | `com.blazetc.humanvision.input`，`0.1.2` | 先安装，提供图像采集与预览 |
+| SDK 包 | `com.blazetc.humanvision`，`0.4.2` | 后安装，依赖 Input |
+| Git 标签 | `v0.4.2` | 两包使用同一标签，固定源码提交 |
 | Windows原生资产 | x64 DLL及依赖 | 构建x86_64，保留依赖 |
 | Android原生资产 | ARM64 SO和桥 | API26+、IL2CPP、ARM64、所选Vulkan路线 |
 | RuntimeData | profiles/modelpacks/models/quality catalog/index | 编辑器安装到StreamingAssets；运行Prepare后使用回调路径 |

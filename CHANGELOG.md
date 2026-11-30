@@ -1,5 +1,9 @@
 # Human Vision SDK 更新记录
 
+## 0.4.2 · Input 0.1.2 · 2026-11-30
+
+- 修复 Android Vulkan 独立 RTSP 的采样 fence 提交与纹理槽回收。原图、Ready 同帧拍照和公开接口沿用既有路径。
+
 ## 0.4.1 · Input 0.1.1 · 2026-11-24
 
 - Android Vulkan 原图桥在进入渲染前验证 Vulkan 实例、设备、队列、函数入口及 Unity 目标图像。设备重置或退出使旧代次失效，延迟回调保留必要资源直至完成。

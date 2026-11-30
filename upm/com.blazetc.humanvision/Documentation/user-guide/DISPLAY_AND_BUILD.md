@@ -1,6 +1,6 @@
 # 可选：示例界面、预览显示与平台构建
 
-适用 SDK **0.4.1** / Input **0.1.1**，以下以 Unity 2021.3.45f1 和英文编辑器菜单为例。最低支持 Unity 2021.3。[文档首页](README.md)
+适用 SDK **0.4.2** / Input **0.1.2**，以下以 Unity 2021.3.45f1 和英文编辑器菜单为例。最低支持 Unity 2021.3。[文档首页](README.md)
 
 本页是可选的显示与构建教程。学习初始化和骨骼读取请先看[代码入门引导](FIRST_INSTALL.md)；该引导只需一个空物体和一份脚本。本页的Canvas、RawImage、Overlay、示例界面和打包步骤用于后续需要显示画面或构建程序时查阅。
 
@@ -26,29 +26,29 @@ Input 负责获取图像，SDK 负责人体识别。必须先装 Input，再装 
 3. 粘贴 Input 地址，点击 **Add**，等待安装和编译结束：
 
    ```text
-   https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision.input#v0.4.1
+   https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision.input#v0.4.2
    ```
 
-4. 确认列表出现 **Human Vision Input**，版本为 `0.1.1`。
+4. 确认列表出现 **Human Vision Input**，版本为 `0.1.2`。
 5. 再点击 **+ → Add package from git URL…**，安装 SDK：
 
    ```text
-   https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision#v0.4.1
+   https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision#v0.4.2
    ```
 
-6. 确认列表出现 **Human Vision SDK**，版本为 `0.4.1`，Console 无编译错误。
-7. 检查 `Packages/manifest.json` 中两个包均固定为 `v0.4.1`。Unity 生成的 `Packages/packages-lock.json` 里两条 Git `hash` 应与发布附件 `source-snapshot.json` 中的 `source_commit` 一致。
+6. 确认列表出现 **Human Vision SDK**，版本为 `0.4.2`，Console 无编译错误。
+7. 检查 `Packages/manifest.json` 中两个包均固定为 `v0.4.2`。Unity 生成的 `Packages/packages-lock.json` 里两条 Git `hash` 应与发布附件 `source-snapshot.json` 中的 `source_commit` 一致。
 
 地址中的 `?path=` 指向同一仓库里的不同包；不要只粘贴仓库首页地址。需要联网下载包，但运行本地相机识别不需要从互联网下载模型。
 
 ### 2.2 离线方式：只选其中一种
 
-下载配套的 Input 和 SDK 附件并按 `SHA256SUMS.txt` 校验。选择一种安装方式。[版本发布页](https://github.com/blaze-tc/Human-Vision-SDK/releases/tag/v0.4.1)
+下载配套的 Input 和 SDK 附件并按 `SHA256SUMS.txt` 校验。选择一种安装方式。[版本发布页](https://github.com/blaze-tc/Human-Vision-SDK/releases/tag/v0.4.2)
 
 | 方式 | 第一步：Input | 第二步：SDK | Unity 操作 |
 | --- | --- | --- | --- |
-| UPM 压缩包 | `com.blazetc.humanvision.input-0.1.1.tgz` | `com.blazetc.humanvision-0.4.1.tgz` | Package Manager → **+ → Add package from tarball…**，依次选择两个文件 |
-| Assets 导入包 | `HumanVisionInput-0.1.1.unitypackage` | `HumanVisionSDK-0.4.1.unitypackage` | **Assets → Import Package → Custom Package…**，先导入 Input，等编译结束，再导入 SDK |
+| UPM 压缩包 | `com.blazetc.humanvision.input-0.1.2.tgz` | `com.blazetc.humanvision-0.4.2.tgz` | Package Manager → **+ → Add package from tarball…**，依次选择两个文件 |
+| Assets 导入包 | `HumanVisionInput-0.1.2.unitypackage` | `HumanVisionSDK-0.4.2.unitypackage` | **Assets → Import Package → Custom Package…**，先导入 Input，等编译结束，再导入 SDK |
 
 Assets 导入方式的文件显示在 Assets 下，不会像 UPM 一样列为两个已安装包。不要同时安装 Git、tgz 和 unitypackage 的重复副本；重复程序集/同名类错误先检查重复安装。安装用户无需自行编译 C++。
 
@@ -124,7 +124,7 @@ Overlay 跟随已经保持宽高比的 Preview，骨骼才能和图像对齐。�
 
 ## 7. 初始化代码：准备资源、创建会话、打开相机
 
-1. 打开完整示例文件 [SdkCameraQuickStart.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.1/docs/user-guide/examples/SdkCameraQuickStart.cs)，复制**整个文件**。
+1. 打开完整示例文件 [SdkCameraQuickStart.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.2/docs/user-guide/examples/SdkCameraQuickStart.cs)，复制**整个文件**。
 2. 在 `Assets/Scripts` 创建 C# 文件 `SdkCameraQuickStart.cs`，用完整示例替换自动生成的内容并保存。文件名必须与类名一致。
 3. 等 Unity 编译结束，将脚本拖到 VisionRoot。`RequireComponent` 会自动添加 HumanVisionManager、VideoPlayerFrameSource，以及桥所需的 VideoPlayer；无需再添加相机门面。
 4. 在 `Sdk Camera Quick Start` 组件中绑定：
@@ -167,7 +167,7 @@ if (!Manager.TryInitialize(new HumanVisionConfig {
 
 ## 8. 骨骼调用代码：人数、身份和关节点
 
-1. 打开完整示例 [SdkSkeletonReader.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.1/docs/user-guide/examples/SdkSkeletonReader.cs)，复制整个文件到 `Assets/Scripts/SdkSkeletonReader.cs`。
+1. 打开完整示例 [SdkSkeletonReader.cs](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.2/docs/user-guide/examples/SdkSkeletonReader.cs)，复制整个文件到 `Assets/Scripts/SdkSkeletonReader.cs`。
 2. 等编译结束，把脚本拖到**同一个 VisionRoot**。它会找到已有 Manager/Bridge，不需要手动绑定。
 3. Minimum Confidence 首次保持 `0.35`。
 4. 保存场景，点击 Play；站到镜头前。

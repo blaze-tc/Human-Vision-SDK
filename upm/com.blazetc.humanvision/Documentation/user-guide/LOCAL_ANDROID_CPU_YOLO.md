@@ -1,8 +1,8 @@
-# 0.4.1 正式版的本地 Android 配套
+# 0.4.2 正式版的本地 Android 配套
 
-先安装 Git 标签 `v0.4.1` 的 Input **0.1.1**。公共 SDK **0.4.1** 采用 RKNN-OFF 构建，完整 Android CPU 或 RK3588 NPU 使用配套的私有替代 SDK。该替代包同为 `com.blazetc.humanvision` 0.4.1。
+先安装 Git 标签 `v0.4.2` 的 Input **0.1.2**。公共 SDK **0.4.2** 采用 RKNN-OFF 构建，完整 Android CPU 或 RK3588 NPU 使用配套的私有替代 SDK。该替代包同为 `com.blazetc.humanvision` 0.4.2。
 
-UPM 项目用完整 SDK 的 tgz 替换原 SDK 依赖，离线项目使用对应的完整 SDK unitypackage。保持 SDK 和 Input 各一份。根据本地交付清单核对 Input、SDK、ORT、vendor、模型及索引 SHA-256。需重新构建 AAR 和宿主 APK 的项目，还应核对最终 APK 内生效的 ARM64 库与 StreamingAssets。旧版本部署历史保留在下方，使用当前版本时应选匹配的 0.4.1 / 0.1.1 资源。
+UPM 项目用完整 SDK 的 tgz 替换原 SDK 依赖，离线项目使用对应的完整 SDK unitypackage。保持 SDK 和 Input 各一份。根据本地交付清单核对 Input、SDK、ORT、vendor、模型及索引 SHA-256。需重新构建 AAR 和宿主 APK 的项目，还应核对最终 APK 内生效的 ARM64 库与 StreamingAssets。旧版本部署历史保留在下方，使用当前版本时应选匹配的 0.4.2 / 0.1.2 资源。
 
 普通 RTSP 颜色 Texture 保持当前地址的可见原尺寸，分析图按模型准备。原生 RTSP 的执行方式使用 `ExecutionPolicy` 配置，业务在 `Update` 读取 SDK 有效关节。
 
@@ -12,11 +12,11 @@ UPM 项目用完整 SDK 的 tgz 替换原 SDK 依赖，离线项目使用对应�
 2. 同一台设备、同一 RTSP 地址、相同模型与传输配置冷启动三组。A 为独立输入且启用预览，B 为独立输入且关闭预览，C 为兼容输入且启用预览。程序启动即退出时，从启动前采集 logcat，保存 crash buffer 和可读取的 tombstone。
 3. A/C 核对持续原图、有效骨骼与重启。B 核对分析和骨骼持续，预览关闭时没有画面。若只有 B 正常，优先保留预览链路证据，从 `PreviewError` 和设备代次继续排查。用对照定位范围，根因仍看失败设备的 native backtrace。
 
-仓库自带启动参数、命令模板、日志字段与证据清单。测试包和私有模型通过本地交付。一加 9 Pro 的 Vulkan GPU 数据对应独立 Demo 的 RTSP 路线，RK3588 启动和长时运行需在 RK3588 复测。[A/B/C 启动诊断](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.1/tools/test/NPU_STARTUP_DIAGNOSTICS.md) · [启动保护验证](../reports/2026-11-24-rk3588-npu-startup-regression.md)
+仓库自带启动参数、命令模板、日志字段与证据清单。测试包和私有模型通过本地交付。一加 9 Pro 的 Vulkan GPU 数据对应独立 Demo 的 RTSP 路线，RK3588 启动和长时运行需在 RK3588 复测。[A/B/C 启动诊断](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.2/tools/test/NPU_STARTUP_DIAGNOSTICS.md) · [启动保护验证](../reports/2026-11-24-rk3588-npu-startup-regression.md)
 
 ## 历史版本部署记录
 
-以下操作仅适用于各节列出的旧版 SDK/Input 及其原配套资源。0.4.1 项目使用上方的替代 SDK 安装步骤。
+以下操作仅适用于各节列出的旧版 SDK/Input 及其原配套资源。0.4.2 项目使用上方的替代 SDK 安装步骤。
 
 ### preview.17 RK3588 NPU 三档本地资源
 

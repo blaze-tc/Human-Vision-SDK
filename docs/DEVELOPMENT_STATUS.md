@@ -1,3 +1,14 @@
+## 2026-11-30 SDK 0.4.2 / Input 0.1.2 正式版
+
+基于 SDK 0.4.1 / Input 0.1.1 修复 Android Vulkan 预览闪退。仅调整独立原图槽的采样与退役。原生写入 fence 通过后，未借出的旧槽可归还。借出的旧槽在帧尾通过现有插件事件进入 Vulkan 工作线程，检查实际命令缓冲，以 `AccessQueue(flush: true)` 先提交 Unity 命令，再用同一图形队列的原生 fence 证明此前采样结束。回收按槽、目标代次、帧序号和借用代次校验，还需现有拷贝租约全部结束。Ready 重借作废旧信号。无有效提交时继续持有槽。
+
+- Unity 2021.3.45f1 隔离工程通过 `-runTests -testPlatform EditMode -testFilter NativeLiveFrameConsumerTests`（17/17）和 `-runTests -testPlatform PlayMode -testFilter NativeLiveDefaultSamplingFenceTests`（1/1）。PlayMode 用真实 RawImage 绘制和测试完成信号验证换绑与回收顺序。
+- `tools/package/build_input_native.ps1 -Platform Windows -RunTests -AndroidNdk <NDK-r23b>` 通过（74/74）。本机 Windows CMake 缓存的 `HV_INPUT_VULKAN_ANDROID_HEADER` 指向同一 NDK 的安全拷贝来源。Android 用 NDK 23.1.7779620、Ninja、`-DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF` 构建。动态导出及类型 931 项完全匹配旧 Input。API 26 依赖闭包、公开接口、架构边界及 Input 独立性通过。
+- 唯一配对候选和日志位于 `out/rk3588-vulkan-sampling-fix-20261130/`。8091 验收工程通过 UPM 依次导入 Input、SDK，在 Samples 导入 Runtime Prefab Acceptance，逐项验证 74 个索引资源、场景和候选 Android Input 的哈希。Windows Play 的独立 RTSP 1920×1080 原图、识别、停止和重连通过。 Windows 兼容 RTSP 从同一 Sample 的拍照按钮生成 1920×1080 精确配对照片，日志记录 `exact=1`。
+- 一加 9 Pro（LE2120、Android 14、Adreno 660）通过 Unity 2021.3.45f1 Vulkan、独立 RTSP、GPU Low 与 1920×1080 原图真机复测。使用 `adb install -r` 同签名升级现有测试 Demo，设备 APK 的 SHA-256 与本地 APK 一致，APK 内两份 Human Vision 原生库与候选一致。用户启动的 Exercise-11.mp4 流在 16.0 秒内观察到 380 个原图帧，采样完成后归还 378 个旧帧，观察到 377 次槽位复用，覆盖全部三个槽。Demo 同帧照片的输入帧和结果帧均为 #564。Home 暂停后原进程恢复、SDK 停止释放与重连、Unity 进程退出和冷进程重进均通过。日志与方法记录位于 `out/rk3588-vulkan-sampling-fix-20261130/oneplus/`。
+- 使用与发布 Android Input SO 字节一致的 Release AAR 在原 RK3588 宿主复测，客户反馈本轮未崩溃。现场持续预览、Ready 同帧拍照、进游戏和退出重进按实际结果另记。见[发布报告](../upm/com.blazetc.humanvision/Documentation/reports/2026-11-30-v042-release.md)。
+- 正式归档复跑 Unity 2021.3.45f1 定向 EditMode 17/17、PlayMode 1/1、Windows 独立原生 Input 74/74。新版 tarball 与 Input-first 离线包分别在干净 Unity 工程导入，均核对 32 项公开运行时资源、Windows CPU 原生初始化、Demo RawImage 与 Android Input SO。发布快照测试 15/15，公开接口、架构边界、组件目录、Input 独立依赖和 Git 包换行校验通过。
+
 ## 2026-11-24 SDK 0.4.1 / Input 0.1.1 正式版
 
 本版合入 Android Vulkan 原图桥启动保护和场景直连 RuntimePrefabAcceptance。公共 Android SDK 保留 RKNN-OFF，Input 原生库重新按 ARM64/API 26 构建；现场 NPU 启动对照使用单独交付的匹配本地 SDK。见[本版说明](reports/2026-11-24-v041-release.md)和[跨栏王升级提示词](integrations/HURDLE_KING_SDK_041_UPGRADE_PROMPT.md)。

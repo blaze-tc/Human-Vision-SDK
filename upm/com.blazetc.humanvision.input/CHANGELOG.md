@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 — 2026-11-30
+
+- Android Vulkan 采样 fence 在有效渲染帧尾发出。按目标、帧和借用代次回收槽，保留原生写入 fence 和现有拷贝租约。
+
 ## 0.1.1 — 2026-11-24
 
 - Validate the Unity Vulkan context, function resolver and imported live-preview target before issuing live commands.

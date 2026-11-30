@@ -1,6 +1,6 @@
-# Human Vision SDK 0.4.1
+# Human Vision SDK 0.4.2
 
-SDK代码与接口正式版，依赖 Input 0.1.1。Unity/V1 API 保持兼容。
+SDK代码与接口正式版，依赖 Input 0.1.2。Unity/V1 API 保持兼容。
 先安装 Input，再安装 SDK；UPM、tgz、unitypackage 选择一种方式。
 [安装](UPM_INSTALLATION.md) · [配置与 API](Documentation/user-guide/SDK_CONFIGURATION.md) ·
 [常驻 Runtime Prefab](Documentation/user-guide/UNITY_RUNTIME_PREFAB.md) ·

@@ -13,6 +13,7 @@
 #include "android/input_conversion.h"
 #include "android/native_vulkan_image_service.h"
 #include <android/log.h>
+#include <cerrno>
 #include <unistd.h>
 #endif
 
@@ -36,6 +37,9 @@ struct HV_InputLiveConsumerOpaque {
  struct Imported {AHardwareBuffer* ahb{};VkImage image{};VkDeviceMemory memory{};};
  std::array<Imported,3> imported{};
  VkCommandPool pool{};VkCommandBuffer command{};VkFence fence{};
+ VkFence sampling_fence{};
+ int sampling_fd=-1;
+ bool sampling_inflight=false;
  UnityVulkanImage target_image{};
  HV_InputNativeFrameV1 active{};
  uint64_t device_epoch{};
@@ -44,6 +48,16 @@ struct HV_InputLiveConsumerOpaque {
 };
 namespace {
 constexpr int kLiveEvent=HV_INPUT_LIVE_RENDER_EVENT_ID;
+// Private opcode on the existing (int eventId, void* liveHandle) callback.
+// The one outstanding eventfd is owned by the managed consumer until acked.
+constexpr int kSamplingEvent=0x48570000, kSamplingDescriptorMask=0xffff;
+constexpr uint64_t kRetrySampling=1, kSamplingCompleted=2;
+
+void SignalSampling(int fd,uint64_t result){
+ ssize_t written;
+ do { written=::write(fd,&result,sizeof(result)); } while(written<0&&errno==EINTR);
+ if(written!=sizeof(result))__android_log_print(ANDROID_LOG_ERROR,"HVInputLive","Sampling completion notification failed");
+}
 constexpr VkImageSubresourceRange kColor{VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
 bool Error(HV_InputLiveHandle h,const char* reason){
  if(!h->failed){h->error=reason;__android_log_print(ANDROID_LOG_ERROR,"HVInputLive","%s",reason);}
@@ -92,11 +106,13 @@ bool Initialize(HV_InputLiveHandle h,IUnityGraphicsVulkan& unity){
  return VkCheck(h,h->api.CreateFence(u.device,&fence,nullptr,&h->fence),"create live completion fence");
 }
 void DestroyResources(HV_InputLiveHandle h){
- if(h->inflight||h->unfenced)return;
+ if(h->inflight||h->unfenced||h->sampling_fd>=0)return;
  auto d=h->api.unity.device;
  if(d){for(auto& i:h->imported){if(i.image)h->api.DestroyImage(d,i.image,nullptr);if(i.memory)h->api.FreeMemory(d,i.memory,nullptr);if(i.ahb)AHardwareBuffer_release(i.ahb);i={};}
-  if(h->fence)h->api.DestroyFence(d,h->fence,nullptr);if(h->pool)h->api.DestroyCommandPool(d,h->pool,nullptr);}
- h->fence={};h->pool={};h->command={};h->targets={};h->device_epoch=0;h->api.unity={};h->resources_retired=true;
+  if(h->fence)h->api.DestroyFence(d,h->fence,nullptr);
+  if(h->sampling_fence)h->api.DestroyFence(d,h->sampling_fence,nullptr);
+  if(h->pool)h->api.DestroyCommandPool(d,h->pool,nullptr);}
+ h->sampling_fence={};h->fence={};h->pool={};h->command={};h->targets={};h->device_epoch=0;h->api.unity={};h->resources_retired=true;
 }
 bool Import(HV_InputLiveHandle h,const HV_InputNativeFrameV1& frame){
  if(frame.slot>=3||!frame.hardware_buffer)return Error(h,"Invalid live producer slot/AHB");
@@ -131,6 +147,60 @@ void Complete(HV_InputLiveHandle h){
  h->inflight=false;
  h->state.Finish(true);ReleaseActive(h);h->target_slot=-1;
 }
+// Called only while the captured Unity device epoch is current.
+void CompleteSampling(HV_InputLiveHandle h){
+ if(!h->sampling_inflight||h->unfenced)return;
+ const auto status=h->api.GetFenceStatus(h->api.unity.device,h->sampling_fence);
+ if(status==VK_NOT_READY)return;
+ if(status!=VK_SUCCESS){
+  h->unfenced=true;
+  Error(h,"Unity live sampling completion failed; targets remain held");
+  return;
+ }
+ h->sampling_inflight=false;
+ SignalSampling(h->sampling_fd,kSamplingCompleted);
+ h->sampling_fd=-1;
+}
+
+void SubmitSamplingLocked(HV_InputLiveHandle h,const hvinput::LiveDeviceLifetime::Lease& device){
+ if(h->sampling_fd<0||h->sampling_inflight)return;
+ if(!device.Matches(h->device_epoch)||h->unfenced){
+  SignalSampling(h->sampling_fd,kRetrySampling);h->sampling_fd=-1;return;
+ }
+ auto& api=h->api;const auto& unity=api.unity;
+ const VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+ const auto setup=h->sampling_fence?api.ResetFences(unity.device,1,&h->sampling_fence):
+  api.CreateFence(unity.device,&info,nullptr,&h->sampling_fence);
+ if(setup!=VK_SUCCESS){
+  SignalSampling(h->sampling_fd,kRetrySampling);h->sampling_fd=-1;
+  VkCheck(h,setup,"prepare live sampling fence");
+  return;
+ }
+ // AccessQueue(flush=true) has submitted the actual Unity commands before
+ // this callback. A Vulkan queue fence covers earlier submissions on this
+ // same queue, including the old texture's draw and crop reads.
+ const auto result=api.QueueSubmit(unity.graphicsQueue,0,nullptr,h->sampling_fence);
+ if(result!=VK_SUCCESS){
+  h->unfenced=true;
+  VkCheck(h,result,"submit live sampling fence");
+  return;
+ }
+ h->sampling_inflight=true;
+}
+
+bool HasSamplingRecording(IUnityGraphicsVulkan& unity){
+ if(!unity.CommandRecordingState||!unity.AccessQueue)return false;
+ UnityVulkanRecordingState recording{};
+ const auto read=[&]{
+  return unity.CommandRecordingState(&recording,kUnityVulkanGraphicsQueueAccess_DontCare)&&recording.commandBuffer!=VK_NULL_HANDLE;
+ };
+ if(!read())return false;
+ if(recording.renderPass==VK_NULL_HANDLE)return true;
+ if(!unity.EnsureOutsideRenderPass)return false;
+ unity.EnsureOutsideRenderPass();
+ return read()&&recording.renderPass==VK_NULL_HANDLE;
+}
+
 void SubmitLiveLocked(HV_InputLiveHandle h,const hvinput::LiveDeviceLifetime::Lease& device){
  if(!h->active.hardware_buffer||h->inflight)return;
  if(!DeviceIsCurrent(h,device)||h->failed||h->state.Retiring()){
@@ -160,10 +230,11 @@ void SubmitLiveLocked(HV_InputLiveHandle h,const hvinput::LiveDeviceLifetime::Le
 void UNITY_INTERFACE_API SubmitLive(int,void* data){
  auto* h=static_cast<HV_InputLiveHandle>(data);std::lock_guard<std::mutex> lock(h->mutex);
  auto device=hvinput::InputLiveDeviceLifetime().Acquire();
+ SubmitSamplingLocked(h,device);
  SubmitLiveLocked(h,device);
  h->state.SubmissionFinished();
 }
-void HV_INPUT_CALL RenderLive(int,void* data){
+void HV_INPUT_CALL RenderLive(int event,void* data){
  auto* h=static_cast<HV_InputLiveHandle>(data);if(!h)return;
  IUnityGraphicsVulkan* queue_interface=nullptr;
  {
@@ -173,7 +244,16 @@ void HV_INPUT_CALL RenderLive(int,void* data){
   if(h->owner->stop)h->state.Close();
   HV_InputLiveGeometryV1 current{sizeof(current),1};
   if(h->source->LiveGeometry(current)==HV_INPUT_OK)h->state.AdmitGeneration(current.generation);
-  if(h->device_epoch&&DeviceIsCurrent(h,device))Complete(h);
+  if(h->device_epoch&&DeviceIsCurrent(h,device)){Complete(h);CompleteSampling(h);}
+  if((event&~kSamplingDescriptorMask)==kSamplingEvent){
+   const auto fd=event&kSamplingDescriptorMask;
+   if(!device.Matches(h->device_epoch)||h->unfenced||!h->pool||h->sampling_fd>=0||
+      h->state.SubmissionPending()||!unity||!HasSamplingRecording(*unity)){
+    SignalSampling(fd,kRetrySampling);h->state.EventFinished();return;
+   }
+   h->sampling_fd=fd;
+   queue_interface=unity;
+  }
   if(h->state.Closing()||h->state.Retiring()||h->failed||!h->targets.textures[0]){
    if(!h->inflight&&h->state.TargetsRetired())DestroyResources(h);
   }else if(h->config.enabled&&!h->inflight&&!h->unfenced&&h->state.CanBegin()){
@@ -205,6 +285,7 @@ void HV_INPUT_CALL RenderLive(int,void* data){
     }
    }
   }
+  if(queue_interface)h->state.QueueSubmission();
  }
  // Unity may run this callback synchronously or defer it to submission.
  // The separate pending reference protects the handle in either case.
@@ -250,7 +331,7 @@ int HV_INPUT_CALL Poll(HV_InputLiveHandle h,uint64_t after,HV_InputLiveFrameV1* 
  if(!h||!Valid(out))return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);if(h->owner->stop)h->state.Close();
  HV_InputLiveGeometryV1 current{sizeof(current),1};if(h->source->LiveGeometry(current)==HV_INPUT_OK)h->state.AdmitGeneration(current.generation);
  auto device=hvinput::InputLiveDeviceLifetime().Acquire();
- if(h->device_epoch&&DeviceIsCurrent(h,device))Complete(h);
+ if(h->device_epoch&&DeviceIsCurrent(h,device)){Complete(h);CompleteSampling(h);}
  if(h->failed)return HV_INPUT_ERROR;
  int slot=h->config.enabled?h->state.Acquire(after):-1;if(slot<0)return HV_INPUT_NO_FRAME;*out=h->frames[slot];return HV_INPUT_OK;
 }
@@ -263,7 +344,7 @@ int HV_INPUT_CALL Retire(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;std
 int HV_INPUT_CALL TargetsRetired(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);return h->state.TargetsRetired()&&h->resources_retired?HV_INPUT_OK:HV_INPUT_BUSY;}
 int HV_INPUT_CALL Close(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);h->state.Close();h->source->DisableLive();return HV_INPUT_OK;}
 int HV_INPUT_CALL TryRelease(HV_InputLiveHandle h){
- if(!h)return HV_INPUT_INVALID;{std::lock_guard<std::mutex> lock(h->mutex);if(!h->state.Retired()||!h->resources_retired||h->inflight||h->unfenced)return HV_INPUT_BUSY;}
+ if(!h)return HV_INPUT_INVALID;{std::lock_guard<std::mutex> lock(h->mutex);if(!h->state.Retired()||!h->resources_retired||h->inflight||h->unfenced||h->sampling_fd>=0)return HV_INPUT_BUSY;}
  auto* owner=h->owner;delete h;--owner->live_consumers;return HV_INPUT_OK;
 }
 int HV_INPUT_CALL Progress(HV_InputLiveHandle h,HV_InputSourceProgressV1* out){return h?HV_Input_GetSourceProgressV1(h->owner,out):HV_INPUT_INVALID;}

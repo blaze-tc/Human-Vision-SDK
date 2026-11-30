@@ -145,6 +145,12 @@ namespace HumanVision.Input
             }
         }
 
+        internal static void RunAfterRendering(System.Collections.IEnumerator work)
+        {
+            EnsureInstance();
+            instance.StartCoroutine(work);
+        }
+
         internal static void Watch(InputRetirementRegistration registration)
         {
             if (registration.Queued) return;

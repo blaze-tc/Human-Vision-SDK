@@ -1,6 +1,6 @@
 # 技术栈文档
 
-适用 SDK **0.4.1** / Input **0.1.1**，面向 Unity 项目接入。[文档首页](README.md)
+适用 SDK **0.4.2** / Input **0.1.2**，面向 Unity 项目接入。[文档首页](README.md)
 
 ## 1. 整体分层
 
@@ -30,11 +30,11 @@ flowchart TD
 | 层 | 技术/模块 | 负责什么 | 源码/文档入口 |
 | --- | --- | --- | --- |
 | Unity宿主 | Unity2021.3+、C#、MonoBehaviour、协程 | 场景生命周期、主线程组件与UI更新 | [初始化与调用代码](FIRST_INSTALL.md#3-void-start中写什么) |
-| 图像输入 | `HumanVision.Input`；WebCamTexture、VideoPlayer、原生RTSP输入 | 权限、采集/解码、定向纹理、源身份、帧元数据 | [Input Runtime](https://github.com/blaze-tc/Human-Vision-SDK/tree/v0.4.1/upm/com.blazetc.humanvision.input/Runtime) |
-| 图像展示 | UGUI Canvas、RawImage、AspectRatioFitter、FramePreview | 实际图像与宽高比；输入预览不需要模型 | [FramePreview](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.1/upm/com.blazetc.humanvision.input/Runtime/FramePreview.cs) |
+| 图像输入 | `HumanVision.Input`；WebCamTexture、VideoPlayer、原生RTSP输入 | 权限、采集/解码、定向纹理、源身份、帧元数据 | [Input Runtime](https://github.com/blaze-tc/Human-Vision-SDK/tree/v0.4.2/upm/com.blazetc.humanvision.input/Runtime) |
+| 图像展示 | UGUI Canvas、RawImage、AspectRatioFitter、FramePreview | 实际图像与宽高比；输入预览不需要模型 | [FramePreview](https://github.com/blaze-tc/Human-Vision-SDK/blob/v0.4.2/upm/com.blazetc.humanvision.input/Runtime/FramePreview.cs) |
 | SDK Unity接口 | `HumanVision.Runtime` | 运行资源准备、配置、Manager、身体/关节、P/Invoke | [SDK Runtime](../../Runtime) |
 | 提交与示例层 | `HumanVision.Demo` | 输入适配、兼容路径 CPU 读回/GPU 提交、Runtime Prefab | [Demo Runtime](../../Runtime/Demo) |
-| 原生核心 | C++17、C ABI、Runtime Host | 有界异步任务、插件装配、公共服务与数据复制 | [Runtime](https://github.com/blaze-tc/Human-Vision-SDK/tree/v0.4.1/runtime)、[公开头文件](https://github.com/blaze-tc/Human-Vision-SDK/tree/v0.4.1/native/include/humanvision) |
+| 原生核心 | C++17、C ABI、Runtime Host | 有界异步任务、插件装配、公共服务与数据复制 | [Runtime](https://github.com/blaze-tc/Human-Vision-SDK/tree/v0.4.2/runtime)、[公开头文件](https://github.com/blaze-tc/Human-Vision-SDK/tree/v0.4.2/native/include/humanvision) |
 | Windows 执行 | ONNX Runtime CPU / DirectML | 执行桌面 YOLOv8n-pose | `windows-yolo-cpu-*` / `windows-yolo-directml-*` |
 | Android执行 | ncnn、Vulkan、AHardwareBuffer、GPU fence | ARM64纹理复制与GPU模型执行；能力/合同不符会报错 | `android-ncnn-vulkan`质量族 |
 | 运行组合 | Profile、ModelPack、质量目录、SHA-256索引 | 选插件/模型/实际尺寸/能力，并校验完整性 | [ModelPack指南](../maintenance/MODEL_PACK_GUIDE.md) |
@@ -47,9 +47,9 @@ flowchart TD
 
 | 项目 | 当前版本/作用 | 接入规则 |
 | --- | --- | --- |
-| Input 包 | `com.blazetc.humanvision.input`，`0.1.1` | 先安装，提供图像采集与预览 |
-| SDK 包 | `com.blazetc.humanvision`，`0.4.1` | 后安装，依赖 Input |
-| Git 标签 | `v0.4.1` | 两包使用同一标签，固定源码提交 |
+| Input 包 | `com.blazetc.humanvision.input`，`0.1.2` | 先安装，提供图像采集与预览 |
+| SDK 包 | `com.blazetc.humanvision`，`0.4.2` | 后安装，依赖 Input |
+| Git 标签 | `v0.4.2` | 两包使用同一标签，固定源码提交 |
 | Windows原生资产 | x64 DLL及依赖 | 构建x86_64，保留依赖 |
 | Android原生资产 | ARM64 SO和桥 | API26+、IL2CPP、ARM64、所选Vulkan路线 |
 | RuntimeData | profiles/modelpacks/models/quality catalog/index | 编辑器安装到StreamingAssets；运行Prepare后使用回调路径 |

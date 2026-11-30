@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 using HumanVision.Input;
 using NUnit.Framework;
 using UnityEngine;
@@ -10,7 +9,15 @@ namespace HumanVision.Input.Tests
 {
 public sealed class NativeLiveFrameConsumerTests
 {
-private sealed class Fence:ILiveSamplingFence,ISourceCopyFence {internal bool Complete=true;internal int Arms;public void Arm(){++Arms;}public bool IsComplete=>Complete;}
+private sealed class Fence : ILiveSamplingFence, ISourceCopyFence
+{
+ internal bool Complete = true, Retry;
+ internal int Arms;
+ public bool TrySubmit() { ++Arms; return true; }
+ public LiveSamplingResult Poll() => Retry ? LiveSamplingResult.Retry : Complete ? LiveSamplingResult.Complete : LiveSamplingResult.Pending;
+ public bool IsComplete => Complete;
+ public void Dispose() { }
+}
 private sealed class Backend:INativeLiveConsumerApi {
  internal ulong SourceSequence,Generation=1,Target,Clock=42;internal uint Color=1;internal int BindCount,CloseCount,Pumps,Callbacks;internal bool DeferCallbacks;internal bool Retiring,Closed,Released,FailBind;
  internal readonly bool[] Held=new bool[3],Ready=new bool[3];internal readonly NativeLiveTextureFrame[] Frames=new NativeLiveTextureFrame[3];internal int next;
@@ -30,10 +37,111 @@ private sealed class Backend:INativeLiveConsumerApi {
  private readonly List<NativeLiveFrameConsumer> active = new List<NativeLiveFrameConsumer>();
  private readonly List<Fence> fences = new List<Fence>();
  [SetUp] public void RequireGraphics(){if(SystemInfo.graphicsDeviceType==GraphicsDeviceType.Null)Assert.Ignore("Realtime target ownership requires a graphics-enabled Editor.");}
- [TearDown] public void Retire(){foreach(var fence in fences)fence.Complete=true;bool pending=false;try{foreach(var consumer in active){consumer.Close();for(int i=0;i<4;i++)consumer.Tick();pending|=consumer.Pending;}}finally{active.Clear();fences.Clear();}Assert.That(pending,Is.False,"Every controlled consumer must retire without contaminating the next test.");}
+ [TearDown] public void Retire(){foreach(var fence in fences){fence.Complete=true;fence.Retry=false;}bool pending=false;try{foreach(var consumer in active){consumer.Close();for(int i=0;i<4;i++)Step(consumer);pending|=consumer.Pending;}}finally{active.Clear();fences.Clear();}Assert.That(pending,Is.False,"Every controlled consumer must retire without contaminating the next test.");}
  private Fence NewFence(bool complete=true){var fence=new Fence{Complete=complete};fences.Add(fence);return fence;}
- private NativeLiveFrameConsumer Consumer(Backend backend,Fence[] supplied=null,bool enabled=true){int index=0;var consumer=new NativeLiveFrameConsumer(backend,77,enabled,()=>{var fence=supplied==null?NewFence():supplied[index++];if(supplied!=null)fences.Add(fence);return fence;});active.Add(consumer);return consumer;}
+ private NativeLiveFrameConsumer Consumer(Backend backend, Fence supplied = null, bool enabled = true)
+ {
+  var fence = supplied ?? NewFence();
+  if (supplied != null) fences.Add(fence);
+  var consumer = new NativeLiveFrameConsumer(backend, 77, enabled, () => fence);
+  active.Add(consumer);
+  return consumer;
+ }
+
+ private static void Step(NativeLiveFrameConsumer consumer)
+ {
+  consumer.Tick();
+  consumer.SubmitSamplingFences();
+ }
  private static void Check(bool value,string reason)=>Assert.That(value,Is.True,reason);
+ [Test] public void UnexposedColdStartDoesNotSubmitASamplingFence()
+ {
+  var backend = new Backend();
+  var sampling = new Fence();
+  var consumer = Consumer(backend, sampling);
+  for (int i = 0; i < 6; i++) consumer.Tick();
+  Assert.That(backend.ReleasedSequences.Contains(1UL), Is.True);
+  Assert.That(sampling.Arms, Is.Zero);
+ }
+
+ [Test] public void BorrowedSlotWaitsAcrossPollingAndExitWithoutARenderSubmission()
+ {
+  var backend = new Backend();
+  var sampling = new Fence();
+  var consumer = Consumer(backend, sampling);
+  consumer.Tick();
+  consumer.Tick();
+  Assert.That(consumer.CurrentTexture, Is.Not.Null);
+  consumer.Tick();
+  for (int i = 0; i < 4; i++) consumer.Tick();
+  Assert.That(backend.ReleasedSequences.Contains(1UL), Is.False);
+  consumer.Close();
+  for (int i = 0; i < 4; i++) consumer.Tick();
+  Assert.That(sampling.Arms, Is.Zero);
+  Assert.That(consumer.Pending, Is.True);
+  Assert.That(backend.ReleasedSequences.Contains(1UL), Is.False);
+  consumer.SubmitSamplingFences();
+  consumer.Tick();
+  Assert.That(backend.ReleasedSequences.Contains(1UL), Is.True);
+  Assert.That(consumer.Pending, Is.False);
+ }
+
+ [Test] public void NoRecordingAndAnOldTargetProofCannotReleaseAReboundSlot()
+ {
+  var backend = new Backend();
+  var fence = new Fence { Complete = false, Retry = true };
+  var consumer = Consumer(backend, fence);
+  consumer.Tick();
+  consumer.Tick();
+  Assert.That(consumer.CurrentTexture, Is.Not.Null);
+  backend.Generation = 2;
+  Step(consumer);
+  ulong originalTarget = backend.Target;
+  consumer.Tick(); // The native callback rejected a missing Vulkan command buffer.
+  Assert.That(backend.Target, Is.EqualTo(originalTarget));
+  Assert.That(backend.ReleasedSequences, Is.Empty);
+
+  fence.Retry = false;
+  consumer.SubmitSamplingFences();
+  fence.Complete = true;
+  consumer.Tick();
+  consumer.Tick();
+  Assert.That(backend.Target, Is.GreaterThan(originalTarget));
+  Assert.That(consumer.TryGetLatestFrame(-1, out var replacement), Is.True);
+  consumer.Close();
+  consumer.Tick();
+  Assert.That(backend.ReleasedSequences.Contains((ulong)replacement.FrameId), Is.False);
+  Assert.That(consumer.Pending, Is.True);
+ }
+
+ [Test] public void ReadyReborrowDiscardsInFlightProofEvenWhenRetirementClearsProtection()
+ {
+  var backend = new Backend();
+  var fence = new Fence { Complete = false };
+  var consumer = Consumer(backend, fence);
+  consumer.Tick();
+  consumer.Tick();
+  Assert.That(consumer.TryGetLatestFrame(-1, out var old), Is.True);
+  consumer.Tick();
+  consumer.SubmitSamplingFences();
+  Assert.That(fence.Arms, Is.EqualTo(1));
+  Assert.That(consumer.TryGetMatchedFrame(old.FrameId, old.SourceId, old.Generation, out var photo), Is.True);
+  Assert.That(consumer.ProtectMatchedFrame(in photo), Is.True);
+  consumer.Close();
+  fence.Complete = true;
+  consumer.Tick();
+  Assert.That(backend.ReleasedSequences.Contains((ulong)old.FrameId), Is.False);
+  fence.Complete = false;
+  consumer.SubmitSamplingFences();
+  Assert.That(fence.Arms, Is.EqualTo(2));
+  consumer.Tick();
+  Assert.That(consumer.Pending, Is.True);
+  fence.Complete = true;
+  consumer.Tick();
+  Assert.That(backend.ReleasedSequences.Contains((ulong)old.FrameId), Is.True);
+  Assert.That(consumer.Pending, Is.False);
+ }
+
  [Test] public void TargetEncodingWorksWithDefaultUnitySampling()
  {
   var consumer=Consumer(new Backend());consumer.Tick();consumer.Tick();
@@ -61,24 +169,41 @@ private sealed class Backend:INativeLiveConsumerApi {
 
  [Test] public void CopyAndSamplingFencesDelayTargetReleaseAndClose()
  {
-  var b=new Backend();var f=new[]{new Fence(),new Fence(),new Fence()};var c=Consumer(b,f);c.Tick();c.Tick();c.TryGetLatestFrame(-1,out var first);Check(c.TryAcquireSourceCopyLease(in first,out var lease),"no copy lease");var copy=NewFence(false);lease.RetireAfter(copy);for(int i=0;i<6;i++)c.Tick();for(int i=0;i<3;i++)f[i].Complete=false;c.Close();c.Tick();Check(c.Pending&&!b.Released,"unproved close released");copy.Complete=true;for(int i=0;i<3;i++)f[i].Complete=true;c.Tick();Check(!c.Pending&&b.Released,"proved close did not retire");
+  var backend = new Backend();
+  var sampling = new Fence { Complete = false };
+  var consumer = Consumer(backend, sampling);
+  consumer.Tick();
+  consumer.Tick();
+  Assert.That(consumer.TryGetLatestFrame(-1, out var first), Is.True);
+  Assert.That(consumer.TryAcquireSourceCopyLease(in first, out var lease), Is.True);
+  var copy = NewFence(false);
+  lease.RetireAfter(copy);
+  consumer.Close();
+  Step(consumer);
+  copy.Complete = true;
+  consumer.Tick();
+  Assert.That(consumer.Pending, Is.True);
+  Assert.That(backend.Released, Is.False);
+  sampling.Complete = true;
+  consumer.Tick();
+  Assert.That(consumer.Pending, Is.False);
+  Assert.That(backend.Released, Is.True);
  }
 
  [Test] public void ClearingMatchedProtectionWaitsForSamplingAndQueuedCopyBeforeReturningSlot()
  {
-  var backend=new Backend();var sampling=new[]{new Fence(),new Fence(),new Fence()};
+  var backend=new Backend();var sampling=new Fence();
   var consumer=Consumer(backend,sampling);consumer.Tick();consumer.Tick();
   Assert.That(consumer.TryGetLatestFrame(-1,out var photo),Is.True);
   Assert.That(consumer.ProtectMatchedFrame(in photo),Is.True);
-  int index=Array.FindIndex(backend.Frames,x=>x.Sequence==(ulong)photo.FrameId);
   Assert.That(consumer.TryAcquireSourceCopyLease(in photo,out var copy),Is.True);
   var copyFence=NewFence(false);copy.RetireAfter(copyFence);
   for(int i=0;i<6;i++)consumer.Tick();
-  sampling[index].Complete=false;ReleaseMatchedProtection(consumer,in photo);
-  for(int i=0;i<3;i++)consumer.Tick();
-  Assert.That(sampling[index].Arms,Is.GreaterThan(0),"Cleared presentation must re-arm GPU sampling retirement.");
+  sampling.Complete=false;consumer.ReleaseMatchedFrame(in photo);
+  for(int i=0;i<3;i++)Step(consumer);
+  Assert.That(sampling.Arms,Is.GreaterThan(0),"Cleared presentation must re-arm GPU sampling retirement.");
   Assert.That(backend.ReleasedSequences.Contains((ulong)photo.FrameId),Is.False);
-  sampling[index].Complete=true;consumer.Tick();
+  sampling.Complete=true;consumer.Tick();
   Assert.That(backend.ReleasedSequences.Contains((ulong)photo.FrameId),Is.False,"A queued copy still owns the pixels.");
   copyFence.Complete=true;consumer.Tick();
   Assert.That(backend.ReleasedSequences.Contains((ulong)photo.FrameId),Is.True,"Finished photo retention must return its live target without restarting input.");
@@ -91,21 +216,13 @@ private sealed class Backend:INativeLiveConsumerApi {
   consumer.TryGetLatestFrame(-1,out var old);Assert.That(consumer.ProtectMatchedFrame(in old),Is.True);
   for(int i=0;i<3;i++)consumer.Tick();consumer.TryGetLatestFrame(-1,out var replacement);
   Assert.That(consumer.ProtectMatchedFrame(in replacement),Is.True);
-  ReleaseMatchedProtection(consumer,in old);for(int i=0;i<6;i++)consumer.Tick();
+  consumer.ReleaseMatchedFrame(in old);for(int i=0;i<6;i++)consumer.Tick();
   Assert.That(backend.ReleasedSequences.Contains((ulong)replacement.FrameId),Is.False);
-  backend.Generation=2;for(int i=0;i<5;i++)consumer.Tick();
+  backend.Generation=2;for(int i=0;i<5;i++)Step(consumer);
   Assert.That(consumer.TryGetLatestFrame(-1,out var nextGeneration),Is.True);
   Assert.That(consumer.ProtectMatchedFrame(in nextGeneration),Is.True);
-  ReleaseMatchedProtection(consumer,in replacement);for(int i=0;i<6;i++)consumer.Tick();
+  consumer.ReleaseMatchedFrame(in replacement);for(int i=0;i<6;i++)consumer.Tick();
   Assert.That(backend.ReleasedSequences.Contains((ulong)nextGeneration.FrameId),Is.False);
- }
-
- private static void ReleaseMatchedProtection(NativeLiveFrameConsumer consumer,in HumanVisionTextureFrame frame)
- {
-  // Missing retirement notification on the previous implementation leaves the
-  // target pinned; keep that version runnable for a behavioral RED regression.
-  typeof(NativeLiveFrameConsumer).GetMethod("ReleaseMatchedFrame",BindingFlags.Instance|BindingFlags.NonPublic)
-   ?.Invoke(consumer,new object[]{frame});
  }
 
  [Test] public void PreviewDisabledDoesNotStopSourceOrAllocateTargets()
@@ -115,7 +232,7 @@ private sealed class Backend:INativeLiveConsumerApi {
 
  [Test] public void ReconnectIdentityAdvancesBeforeInference()
  {
-  var b=new Backend();var c=Consumer(b);c.Tick();c.Tick();c.TryGetLatestFrame(-1,out var old);b.Generation=3;for(int i=0;i<5;i++)c.Tick();Check(c.TryGetLatestFrame(-1,out var frame)&&frame.Generation==3&&frame.SourceId==old.SourceId,"decoder generation not followed");Check(!c.TryGetMatchedFrame(old.FrameId,old.SourceId,old.Generation,out _),"old binding revived");c.Close();c.Tick();
+  var b=new Backend();var c=Consumer(b);c.Tick();c.Tick();c.TryGetLatestFrame(-1,out var old);b.Generation=3;for(int i=0;i<5;i++)Step(c);Check(c.TryGetLatestFrame(-1,out var frame)&&frame.Generation==3&&frame.SourceId==old.SourceId,"decoder generation not followed");Check(!c.TryGetMatchedFrame(old.FrameId,old.SourceId,old.Generation,out _),"old binding revived");c.Close();c.Tick();
  }
 
  [Test] public void PreviewFailureDoesNotStopHealthyAnalysisSource()

@@ -7,7 +7,7 @@ using UnityEngine;
 using UnityEngine.Rendering;
 namespace HumanVision.Demo
 {
-    internal sealed class RuntimeLivePreviewConsumer : INativeLiveConsumerApi
+    internal sealed class RuntimeLivePreviewConsumer : INativeLiveConsumerApi, INativeLiveSamplingEvents
     {
         private readonly RuntimeLiveBindings api;
         private readonly HumanVisionManager manager;
@@ -54,12 +54,17 @@ namespace HumanVision.Demo
             if (!Ready(api.TryRelease(consumer))) return false;
             consumer = IntPtr.Zero; commands.Release(); return true;
         }
-        public void PumpRenderEvent() {
-            if (consumer == IntPtr.Zero) return;
-            if (!Ready(api.PrepareRenderEvent(consumer))) return;
+        public void PumpRenderEvent() => QueueRenderEvent(RuntimeLiveBindings.RenderEventId);
+        public bool TryQueueSamplingEvent(int eventId) => QueueRenderEvent(eventId);
+
+        private bool QueueRenderEvent(int eventId)
+        {
+            if (consumer == IntPtr.Zero || !Ready(api.PrepareRenderEvent(consumer))) return false;
             // Every reserved callback is issued, even while targets/decoder retire.
-            commands.Clear(); commands.IssuePluginEventAndData(renderEvent, RuntimeLiveBindings.RenderEventId, consumer);
+            commands.Clear();
+            commands.IssuePluginEventAndData(renderEvent, eventId, consumer);
             Graphics.ExecuteCommandBuffer(commands);
+            return true;
         }
         private bool Ready(int status) {
             if (status == 0) return true;

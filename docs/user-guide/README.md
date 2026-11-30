@@ -2,7 +2,7 @@
 
 # Human Vision SDK 中文使用文档
 
-适用 SDK **0.4.1** / Input **0.1.1**。更新日期 2026-11-24。[版本下载](https://github.com/blaze-tc/Human-Vision-SDK/releases/tag/v0.4.1)
+适用 SDK **0.4.2** / Input **0.1.2**。更新日期 2026-11-30。[版本下载](https://github.com/blaze-tc/Human-Vision-SDK/releases/tag/v0.4.2)
 
 这套文档面向在**新创建的 Unity 项目**中第一次使用 SDK 的开发者。无需先了解模型或原生推理；先学会Start初始化、输入图像和骨骼结果读取，再按需要查接口。
 
@@ -24,8 +24,8 @@
 
 需要显示或打包时再看[可选示例界面与平台构建](DISPLAY_AND_BUILD.md)，其中的[SdkCameraQuickStart.cs](examples/SdkCameraQuickStart.cs)和[SdkSkeletonReader.cs](examples/SdkSkeletonReader.cs)用于预览/Overlay与独立结果消费；它们不是初始化和取数据的必做步骤。
 
-两个 Git UPM 子目录使用同一个标签 `v0.4.1`。API 表中的类以包源码为准。
+两个 Git UPM 子目录使用同一个标签 `v0.4.2`。API 表中的类以包源码为准。
 
 当前随包Profile关闭真实Hand/Handtip/Thumb推理，32个语义槽位不代表全部为有效观察。模型保留评估/分发资格标记，具体见[第三方说明](../../upm/com.blazetc.humanvision/THIRD_PARTY_NOTICES.md)。历史测量与本次文档检查分开记录，不把安装成功或显示FPS当作持续识别性能。
 
-本次安装和设备验证见[0.4.1 发布报告](../reports/2026-11-24-v041-release.md)，Android CPU/NPU 资源和启动排查见[本地部署](LOCAL_ANDROID_CPU_YOLO.md)。历史版本见[0.4.0 发布报告](../reports/2026-11-24-v040-release.md)及 [SDK 用户文档验证](../reports/2026-10-07-sdk-user-docs-verification.md)。
+本次安装和设备验证见[0.4.2 发布报告](../reports/2026-11-24-v041-release.md)，Android CPU/NPU 资源和启动排查见[本地部署](LOCAL_ANDROID_CPU_YOLO.md)。历史版本见[0.4.0 发布报告](../reports/2026-11-24-v040-release.md)及 [SDK 用户文档验证](../reports/2026-10-07-sdk-user-docs-verification.md)。

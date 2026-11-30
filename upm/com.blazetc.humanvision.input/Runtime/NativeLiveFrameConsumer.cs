@@ -1,4 +1,6 @@
 using System;
+using System.Collections;
+using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Experimental.Rendering;
@@ -29,25 +31,82 @@ namespace HumanVision.Input
         bool TryRelease();
         void PumpRenderEvent();
     }
-    internal interface ILiveSamplingFence { void Arm(); bool IsComplete { get; } }
+    internal interface INativeLiveSamplingEvents
+    {
+        bool TryQueueSamplingEvent(int eventId);
+    }
+
+    internal enum LiveSamplingResult { Pending, Retry, Complete }
+    internal interface ILiveSamplingFence : IDisposable
+    {
+        bool TrySubmit();
+        LiveSamplingResult Poll();
+    }
+
     // This consumer owns Unity targets only. The backend borrows the existing
     // decoder and cannot Open or claim an analysis publication through this API.
     internal sealed class NativeLiveFrameConsumer
     {
-        private sealed class SamplingFence : ILiveSamplingFence {
-            private GraphicsFence fence;
-            // This fence is only polled by the CPU; an async-queue fence requires
-            // async compute even on devices that support ordinary graphics fences.
-            public void Arm() => fence = Graphics.CreateGraphicsFence(GraphicsFenceType.CPUSynchronisation, SynchronisationStageFlags.AllGPUOperations);
-            public bool IsComplete => fence.passed;
+        private sealed class VulkanSamplingFence : ILiveSamplingFence
+        {
+            // The existing Unity plugin event carries a private eventfd number.
+            // The native handle, exported functions and V1 tables are unchanged.
+            private const int SamplingEvent = 0x48570000, MaxDescriptor = 0xffff;
+            private const int NonBlocking = 0x800, CloseOnExec = 0x80000;
+            [DllImport("libc.so")] private static extern int eventfd(uint value, int flags);
+            [DllImport("libc.so")] private static extern IntPtr read(int fd, out ulong value, UIntPtr count);
+            [DllImport("libc.so")] private static extern int close(int fd);
+
+            private readonly INativeLiveSamplingEvents backend;
+            private int descriptor = -1;
+
+            internal VulkanSamplingFence(INativeLiveSamplingEvents backend) => this.backend = backend;
+
+            public bool TrySubmit()
+            {
+                if (descriptor < 0)
+                {
+                    int next = eventfd(0, NonBlocking | CloseOnExec);
+                    if (next < 0) return false;
+                    if (next > MaxDescriptor) { close(next); return false; }
+                    descriptor = next;
+                }
+                return backend.TryQueueSamplingEvent(SamplingEvent | descriptor);
+            }
+
+            public LiveSamplingResult Poll()
+            {
+                if (read(descriptor, out ulong result, new UIntPtr(8u)).ToInt64() != 8)
+                    return LiveSamplingResult.Pending;
+                return result == 2 ? LiveSamplingResult.Complete : LiveSamplingResult.Retry;
+            }
+
+            public void Dispose()
+            {
+                if (descriptor < 0) return;
+                close(descriptor);
+                descriptor = -1;
+            }
         }
-        private sealed class Slot {
+
+        private sealed class Slot
+        {
             internal RenderTexture Texture;
             internal HumanVisionTextureFrame Frame;
-            internal ulong Sequence, Token, TargetGeneration;
-            internal bool Destroy, FenceArmed;
-            internal ILiveSamplingFence Fence;
+            internal ulong Sequence, Token, TargetGeneration, Borrow;
+            internal bool Destroy, SamplingComplete;
+            internal SamplingTicket Submitted;
         }
+
+        private readonly struct SamplingTicket
+        {
+            private readonly ulong sequence, target, borrow;
+            internal SamplingTicket(Slot slot)
+            { sequence = slot.Sequence; target = slot.TargetGeneration; borrow = slot.Borrow; }
+            internal bool Matches(Slot slot) => sequence != 0 && sequence == slot.Sequence &&
+                target == slot.TargetGeneration && borrow == slot.Borrow;
+        }
+
         private readonly INativeLiveConsumerApi api;
         private readonly ulong sourceId;
         private readonly bool enabled;
@@ -55,6 +114,9 @@ namespace HumanVision.Input
         private readonly Slot[] slots = new Slot[3];
         private readonly IntPtr[] pointers = new IntPtr[3];
         private readonly InputRetirementRegistration registration;
+        private readonly ILiveSamplingFence samplingFence;
+        private readonly bool submitsOnRender;
+        private bool samplingPending;
         private NativeLiveGeometry geometry;
         private ulong targetGeneration, after;
         private int latest = -1, protectedSlot = -1;
@@ -64,14 +126,31 @@ namespace HumanVision.Input
             api = backend ?? throw new ArgumentNullException(nameof(backend));
             if (sdkSourceId == 0) throw new ArgumentOutOfRangeException(nameof(sdkSourceId));
             sourceId = sdkSourceId; enabled = previewEnabled;
-            for (int i = 0; i < 3; i++) slots[i] = new Slot { Fence = fenceFactory != null ? fenceFactory() : new SamplingFence() };
+            for (int i = 0; i < slots.Length; i++) slots[i] = new Slot();
             registration = new InputRetirementRegistration(retirement, Progress, () => Pending);
-            if (previewEnabled && fenceFactory == null && !SystemInfo.supportsGraphicsFence) { error = "Realtime preview requires Unity GPU sampling fences."; failed = true; BeginClose(); }
+            if (!enabled) return;
+            if (fenceFactory != null) samplingFence = fenceFactory();
+            else if (backend is INativeLiveSamplingEvents rendering && Application.platform == RuntimePlatform.Android &&
+                SystemInfo.graphicsDeviceType == GraphicsDeviceType.Vulkan)
+            {
+                samplingFence = new VulkanSamplingFence(rendering);
+                submitsOnRender = true;
+                InputRetirementPump.RunAfterRendering(AfterRendering());
+            }
         }
         internal bool Pending => !released || retirement.PendingResourceCount != 0;
         internal InputSourceState State => stopping ? (Pending ? InputSourceState.Closing : InputSourceState.Stopped) : api.State;
         internal string LastError => error.Length > 0 ? error : api.LastError;
-        internal Texture CurrentTexture => !stopping && !failed && api.State == InputSourceState.Streaming && latest >= 0 ? slots[latest].Texture : null;
+        internal Texture CurrentTexture
+        {
+            get
+            {
+                if (stopping || failed || retiringTargets || api.State != InputSourceState.Streaming || latest < 0) return null;
+                var slot = slots[latest];
+                Borrow(slot);
+                return slot.Texture;
+            }
+        }
         internal uint SourceWidth => geometry.SourceWidth;
         internal uint SourceHeight => geometry.SourceHeight;
         internal void Tick() {
@@ -79,11 +158,11 @@ namespace HumanVision.Input
             try {
                 if (closing) { Progress(); return; }
                 if (!enabled || failed) return;
-                if (!api.TryGetGeometry(out var next)) { api.PumpRenderEvent(); return; }
+                if (!api.TryGetGeometry(out var next)) { PumpNativeFrames(); return; }
                 if (geometry.Generation != 0 && (next.Generation != geometry.Generation || next.Width != geometry.Width || next.Height != geometry.Height)) BeginTargetRetirement();
                 ReleaseUnusedSlots();
                 if (retiringTargets) {
-                    api.PumpRenderEvent();
+                    PumpNativeFrames();
                     if (!api.TargetsRetired || retirement.PendingResourceCount != 0) return;
                     DestroyRetiredTextures(); retiringTargets = false; geometry = default; after = 0;
                     if (!api.TryGetGeometry(out next)) return;
@@ -91,7 +170,7 @@ namespace HumanVision.Input
                 if (geometry.Generation == 0) Allocate(next);
                 if (api.TryPoll(after, out var frame)) Publish(frame);
                 ReleaseUnusedSlots();
-                api.PumpRenderEvent();
+                PumpNativeFrames();
             } catch (Exception exception) {
                 // A broken optional preview never closes a healthy analysis source.
                 error = exception.Message; failed = true; BeginClose();
@@ -128,7 +207,8 @@ namespace HumanVision.Input
             if (slot.Sequence != 0) throw new InvalidOperationException("Realtime preview overwrote a held Unity texture.");
             // Poll already granted a completed target lease. Keep its ownership
             // even if the remaining metadata is rejected, so Close can retire it.
-            slot.Sequence = frame.Sequence; slot.TargetGeneration = frame.TargetGeneration; slot.FenceArmed = false;
+            slot.Sequence = frame.Sequence; slot.TargetGeneration = frame.TargetGeneration;
+            slot.Borrow = 0; slot.SamplingComplete = false;
             if (frame.Generation != geometry.Generation ||
                 frame.Sequence <= after || frame.Sequence > long.MaxValue || frame.Width != geometry.Width || frame.Height != geometry.Height ||
                 frame.ClockId == 0 || frame.DecodedTimestampUs < 0)
@@ -141,25 +221,89 @@ namespace HumanVision.Input
                 frame.DecodedTimestampUs, FrameClockDomain.SourceLocalMonotonic, frame.ClockId);
             latest = (int)frame.Slot; after = frame.Sequence;
         }
-        private void ReleaseUnusedSlots() {
-            for (int i = 0; i < 3; i++) {
-                var slot = slots[i];
-                if (slot.Sequence == 0 || !retiringTargets && !closing && (i == latest || i == protectedSlot)) continue;
-                if (!slot.FenceArmed) { slot.Fence.Arm(); slot.FenceArmed = true; }
-                if (!slot.Fence.IsComplete || retirement.HasPendingCopies(slot.Texture)) continue;
-                Check(api.ReleaseSlot((uint)i, slot.TargetGeneration, slot.Sequence), "release realtime target");
-                slot.Sequence = 0; slot.FenceArmed = false;
+        private bool CanRetire(int index)
+        {
+            return slots[index].Sequence != 0 && (retiringTargets || closing || index != latest && index != protectedSlot);
+        }
+
+        private bool NeedsSamplingSubmission(int index)
+        {
+            var slot = slots[index];
+            return CanRetire(index) && slot.Borrow != 0 && !slot.SamplingComplete;
+        }
+
+        private IEnumerator AfterRendering()
+        {
+            var afterFrame = new WaitForEndOfFrame();
+            while (!released)
+            {
+                yield return afterFrame;
+                if (OnDemandRendering.willCurrentFrameRender) SubmitSamplingFences();
             }
+        }
+
+        internal void SubmitSamplingFences()
+        {
+            if (released || samplingPending || samplingFence == null) return;
+            bool needed = false;
+            for (int i = 0; i < slots.Length; i++)
+            {
+                bool submit = NeedsSamplingSubmission(i);
+                slots[i].Submitted = submit ? new SamplingTicket(slots[i]) : default;
+                needed |= submit;
+            }
+            if (needed) samplingPending = samplingFence.TrySubmit();
+        }
+
+        private void PollSamplingFence()
+        {
+            if (!samplingPending) return;
+            var result = samplingFence.Poll();
+            if (result == LiveSamplingResult.Pending) return;
+            samplingPending = false;
+            if (result != LiveSamplingResult.Complete) return;
+            foreach (var slot in slots)
+                if (slot.Submitted.Matches(slot)) slot.SamplingComplete = true;
+        }
+
+        private void PumpNativeFrames()
+        {
+            // Both commands reserve the existing single native render callback.
+            // Let the frame-tail callback take it when a sample needs proof.
+            if (submitsOnRender && !samplingPending)
+                for (int i = 0; i < slots.Length; i++)
+                    if (NeedsSamplingSubmission(i)) return;
+            api.PumpRenderEvent();
+        }
+
+        private void ReleaseUnusedSlots()
+        {
+            PollSamplingFence();
+            for (int i = 0; i < slots.Length; i++)
+            {
+                if (!CanRetire(i)) continue;
+                var slot = slots[i];
+                // Native Poll leased the slot only after observing the producer fence.
+                if ((slot.Borrow != 0 && !slot.SamplingComplete) || retirement.HasPendingCopies(slot.Texture)) continue;
+                Check(api.ReleaseSlot((uint)i, slot.TargetGeneration, slot.Sequence), "release realtime target");
+                slot.Sequence = 0;
+            }
+        }
+
+        private static void Borrow(Slot slot)
+        {
+            ++slot.Borrow;
+            slot.SamplingComplete = false;
         }
         internal bool TryGetLatestFrame(long afterFrameId, out HumanVisionTextureFrame frame) {
             frame = default;
             if (stopping || failed || retiringTargets || api.State != InputSourceState.Streaming || latest < 0 || slots[latest].Frame.FrameId <= afterFrameId) return false;
-            frame = slots[latest].Frame; return true;
+            Borrow(slots[latest]); frame = slots[latest].Frame; return true;
         }
         internal bool TryGetMatchedFrame(long frameId, ulong id, ulong generation, out HumanVisionTextureFrame frame) {
             frame = default;
             if (stopping || failed || retiringTargets || api.State != InputSourceState.Streaming || id != sourceId) return false;
-            for (int i = 0; i < 3; i++) if (slots[i].Sequence != 0 && slots[i].Frame.FrameId == frameId && slots[i].Frame.Generation == generation) { frame = slots[i].Frame; return true; }
+            for (int i = 0; i < 3; i++) if (slots[i].Sequence != 0 && slots[i].Frame.FrameId == frameId && slots[i].Frame.Generation == generation) { Borrow(slots[i]); frame = slots[i].Frame; return true; }
             return false;
         }
         internal bool ProtectMatchedFrame(in HumanVisionTextureFrame frame) {
@@ -167,7 +311,7 @@ namespace HumanVision.Input
             for (int i = 0; i < 3; i++) if (slots[i].Sequence != 0 && frame.SourceId == sourceId &&
                 slots[i].Frame.FrameId == frame.FrameId && slots[i].Frame.Generation == frame.Generation &&
                 slots[i].Frame.ResourceToken == frame.ResourceToken && slots[i].Frame.Texture == frame.Texture) {
-                if (protectedSlot != i && protectedSlot >= 0) slots[protectedSlot].FenceArmed = false;
+                Borrow(slots[i]);
                 protectedSlot = i; return true;
             }
             return false;
@@ -179,7 +323,6 @@ namespace HumanVision.Input
                 slot.Frame.ResourceToken != frame.ResourceToken || slot.Texture != frame.Texture) return;
             // Dropping presentation retention is not GPU completion. The normal
             // release path must observe a new sampling fence and all copy leases.
-            slot.FenceArmed = false;
             protectedSlot = -1;
         }
         internal bool TryAcquireSourceCopyLease(in HumanVisionTextureFrame frame, out SourceCopyLease lease) {
@@ -206,12 +349,15 @@ namespace HumanVision.Input
             ReleaseUnusedSlots();
             if (api.TargetsRetired && retirement.PendingResourceCount == 0) {
                 DestroyRetiredTextures();
-                if (api.TryRelease()) released = true;
+                if (api.TryRelease()) {
+                    released = true;
+                    samplingFence?.Dispose();
+                }
                 // A final callback may already be queued. Do not create a new
                 // callback reference before each release attempt and starve it.
                 return;
             }
-            api.PumpRenderEvent();
+            PumpNativeFrames();
         }
         private void DestroyRetiredTextures() {
             for (int i = 0; i < 3; i++) if (slots[i].Destroy) {

@@ -17,6 +17,7 @@ public:
  bool Bind(uint64_t target){if(!target||closing_||!TargetsRetired())return false;target_=target;bound_=true;retiring_=false;return true;}
  bool QueueEvent(){if(queued_)return false;++queued_;return true;}
  void EventFinished(){if(queued_)--queued_;}
+ bool SubmissionPending()const{return submission_pending_;}
  void QueueSubmission(){submission_pending_=true;}
  void SubmissionFinished(){submission_pending_=false;}
  void AdmitGeneration(uint64_t generation){if(generation>generation_){generation_=generation;slots_.Invalidate();}}
