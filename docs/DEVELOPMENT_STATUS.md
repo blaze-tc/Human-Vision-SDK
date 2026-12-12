@@ -1,3 +1,29 @@
+## 2026-12-12 阶段 0–5 集成审查 · 中高档 Unity 整屏顿挫
+
+基于阶段 5 的 `cae02b5`，本地独立分支 `codex/rk3588-sdk-integration`。沿用中档分析 640×360 / 模型 640×384 和高档分析 960×540 / 模型 960×576。V1 布局、识别阈值、公开查询语义、预览和拍照像素规格不变。未替换正式插件或客户包，未推送。
+
+- `3b1dd81` 解决阶段 1 的进度和尺寸查询仍会等阶段 3–5 的 Android 图像服务的问题。把硬件缓冲区描述、旧图归还和缓存销毁移出元数据锁。写槽仍由生产线程独占，发布前复核代次和配置。归还结束前保持工作标记，排空等待在途工作和读者。GPU 完成无法证明时继续隔离。跟踪版可用 `decoded_return` 和查询锁等待对照。
+- `0ccec52` 保持 250 ms 能力刷新和逐次统计读取。原始 UTF-8 文本未变时不再重复解码，数字标志始终刷新。补测中文等长替换、终止符、满长字段、恢复原值和单独切换 GPU 标志。UPM、Demo 同步。
+- `5fe417e` 处理原图复制时发生重连、排空或关闭的竞态。复制结束复核请求及代次。无效请求须丢弃，Runtime 只取消对应截图并归还预览写槽，保留后续预览。其他永久错误仍报错。
+
+以下为本机隔离目录的复测命令。依赖阶段 0–5 保留的模型、工具和对照记录，Unity 2021.3.45f1、MSVC 14.44、NDK r23b 及本地 RTSP。实际先执行 input、windows、clean-android、matrix 清理构建，再对最后的截图修复执行 regress 和 incremental-android 重编并复跑。下列命令可直接从当前版本清理复测，重写本阶段复测日志。
+
+```powershell
+Set-Location -LiteralPath 'E:/Project/Human Vision SDK/.codex/rk3588-integration/recipes'
+foreach ($step in 'fixtures','input','windows','clean-android','matrix','service','stress','probe','paired-probe','edit','play','rtsp','sizes','managed') {
+    & pwsh -NoProfile -File "./$step.ps1" *> "../checks/run-$step.log"
+    if ($LASTEXITCODE) { throw $step }
+}
+py -3 -B ./verify.py *> ../checks/verify.log
+if ($LASTEXITCODE) { throw 'verify' }
+```
+
+- Windows Release CTest 最终 SDK 595/595、Input 77/77。隔离 Unity EditMode 178/178、PlayMode 11/11，离线 26/26。Android API 26 arm64 10 个 Input、4 个 RKNN Runtime 配置编译及导出核验通过。9 份托管镜像、兼容编译、架构和组件目录通过。独立 Demo 编译仍有 114 条 CS0649，MSVC 仍有既有转换警告。
+- 主机用真实图像服务和替代的 NDK/Vulkan 边界做受控暂停。两档与两种读回共 16 组，修复前全部阻塞，修复后均在放行前返回。额外 20 轮共 320 次查询通过，240 个已撤销截图全部拒绝，80 个正常截图全部成功。Runtime 预览恢复测试修复前超时，修复后连续通过 10 次。
+- 同一原生 DLL 的 Windows CPU 对照，预热 1.5 秒后 `GC.Alloc` 记录的运行进度查询分配从 126 次降到 0。最终版另测两档分析尺寸，中档 3299 次轮询，199 次变化和事件，高档 3294 次轮询，202 次变化和事件。预热后管理器刷新 P99 分别为 0.2592、0.3431 ms。仅限手动调用 Update 的 EditMode 回环，未开 Live，未测游戏整帧。
+- `Exercise-11-2.mp4` 本地 H.264 3840×2160、25 fps。Windows CPU 连续 12 秒中档输入 298、新结果 201，高档输入 300、新结果 206。分别切断测试客户端后代次均从 1 变为 2，新结果继续增加，输入和运行时错误均为零。
+- 本轮不做真机测试。Android 构建和 Windows 尺寸对照无法确认 RK3588 真实推理、Unity Vulkan 预览、驱动队列或游戏呈现时间。三个实验开关默认关闭，T64 和 T65 保留原路径。完整记录在同级集成目录的《阶段0至5_中高档Unity集成审查与修复.md》。
+
 ## 2026-12-12 阶段 5 · 中高档的 Vulkan 读回、预览同步与分段计时
 
 按整屏顿挫专项顺序，从阶段 4 的 `c4e443a` 在独立本地分支 `codex/rk3588-sdk-p5` 评估 T52、T63–T65 和上一阶段留下的 Unity 队列提交。编号沿用专项路线图，原总计划中的条目编号保持不变。中档分析 640×360 / 模型 640×384，高档分析 960×540 / 模型 960×576。未改模型、识别阈值、预览像素、客户工程、已发布包和 main。
