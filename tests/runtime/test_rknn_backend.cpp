@@ -177,6 +177,8 @@ struct State {
     std::string fail;
     std::string throw_stage;
     bool partial_init = false, nan = false, changed_buffer = false, changed_index=false, changed_bytes=false;
+    int corrupt_output=-1,corrupt_position=0;
+    float corrupt_value=0;
     uint32_t mask = 0, runs = 0, input_count = 1;
     bool candidate=false, candidate_mismatch=false, slow_baseline=false;
     unsigned candidate_runs=0,candidate_drops=0,candidate_retries=0;
@@ -217,6 +219,11 @@ public:
         const int r=s.Step("get");if(r)return r;
         for(uint32_t i=0;i<n;++i)for(uint32_t j=0;j<out[i].bytes/4;++j)out[i].data[j]=float(10*i+j+s.runs);
         if(s.nan)out[0].data[0]=std::numeric_limits<float>::quiet_NaN();
+        if(s.corrupt_output>=0){
+            auto& target=out[s.corrupt_output];
+            const size_t length=target.bytes/sizeof(float);
+            target.data[s.corrupt_position==0?0:s.corrupt_position==1?length/2:length-1]=s.corrupt_value;
+        }
         if(s.changed_buffer)out[0].data=nullptr;
         if(s.changed_index)out[0].index=1;
         if(s.changed_bytes)--out[0].bytes;
@@ -444,10 +451,31 @@ TEST_F(RknnBackend, PublicCreateAndCallbacksValidateNullAndVersionsEvenWhenDisab
     info.api_version=1;info.struct_size=8;EXPECT_EQ(plugin.backend->session_info(session,&info),HV_ERR_INVALID_ARGUMENT);
     Diagnostics diagnostic;EXPECT_FALSE(GetRknnDiagnostics(nullptr,diagnostic));
 }
+TEST_F(RknnBackend, RejectNonFiniteOnEveryRoute) {
+    ASSERT_EQ(Create(),HV_OK);
+    auto& state=loader.state;
+    for(int index:{0,1})for(int position:{0,1,2})
+        for(float invalid:{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
+                           -std::numeric_limits<float>::infinity()}){
+            state.corrupt_output=index;state.corrupt_position=position;state.corrupt_value=invalid;
+            EXPECT_EQ(Run(),HV_ERR_INTERNAL);
+            EXPECT_EQ(count,0u);EXPECT_EQ(outputs[0].data,nullptr);EXPECT_EQ(outputs[1].data,nullptr);
+        }
+    EXPECT_EQ(std::count(state.events.begin(),state.events.end(),"release"),18);
+    state.corrupt_output=-1;
+    EXPECT_EQ(Run(),HV_OK);EXPECT_EQ(count,2u);
+}
+
 TEST_F(RknnBackend, PublishesGenericDiagnosticsAndUnregistersOnDestroy) {
     ASSERT_EQ(Create(),HV_OK);humanvision::runtime::BackendStageDiagnostics stages;
     ASSERT_TRUE(humanvision::runtime::CopyBackendDiagnostics(session,stages));EXPECT_STREQ(stages.runtime_version,"test-runtime");EXPECT_EQ(stages.core_mask,7u);
     ASSERT_EQ(Run(),HV_OK);ASSERT_TRUE(humanvision::runtime::CopyBackendDiagnostics(session,stages));EXPECT_GE(stages.execute_ms,0.0f);
+    humanvision::runtime::BackendStageSample raw;
+    ASSERT_TRUE(humanvision::runtime::CopyBackendSample(session,raw));
+    EXPECT_EQ(raw.execute_ms,stages.execute_ms);
+    EXPECT_NE(raw.path[0],0);
+    EXPECT_EQ(std::string(stages.input_path).find(raw.path),0u);
+    EXPECT_NE(std::string(stages.input_path).find("; previous_candidate_ms="),std::string::npos);
     const auto* identity=session;plugin.backend->destroy(session);session=nullptr;
     EXPECT_FALSE(humanvision::runtime::CopyBackendDiagnostics(identity,stages));
 }

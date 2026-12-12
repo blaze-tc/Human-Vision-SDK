@@ -184,6 +184,29 @@ void MaskAndTensorByteOracle(Pipeline& p,int width,int height) {
     }
 }
 
+void RejectNonFiniteOnEveryRoute(Pipeline& p,const std::vector<uint8_t>& pixels) {
+    for(auto* output:{&p.recorded.det,&p.recorded.points}) {
+        for(size_t index:{size_t(0),output->size()/2,output->size()-1}){
+            auto saved=(*output)[index];
+            for(float bad:{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
+                           -std::numeric_limits<float>::infinity()}){
+                (*output)[index]=bad;
+                EXPECT_EQ(p.Process(pixels),HV_ERR_INTERNAL);
+                EXPECT_EQ(p.output.body_count,0u);
+            }
+            (*output)[index]=saved;
+        }
+    }
+    for(int kind:{1,2,3,4,5,6}){
+        p.recorded.malformed=kind;
+        EXPECT_EQ(p.Process(pixels),HV_ERR_INTERNAL);
+        EXPECT_EQ(p.output.body_count,0u);
+    }
+    p.recorded.malformed=0;
+    ASSERT_EQ(p.Process(pixels),HV_OK)<<p.message;
+    EXPECT_EQ(p.output.body_count,7u);
+}
+
 void CheckRknnLetterbox(const std::filesystem::path& evidence,const char* level,const char* size,
     const char* bank,int width,int height) {
     const auto runtime=evidence/"runtime";
@@ -216,6 +239,7 @@ void CheckRknnLetterbox(const std::filesystem::path& evidence,const char* level,
         EXPECT_LT(body.joints[HV_CANONICAL_WRIST_LEFT].y_px,body.joints[HV_CANONICAL_SHOULDER_LEFT].y_px);
     }
     MaskAndTensorByteOracle(p,width,height);
+    RejectNonFiniteOnEveryRoute(p,pixels);
     ASSERT_EQ(p.Process(pixels),HV_OK)<<p.message;
     EXPECT_TRUE(p.recorded.captured==oracle);
     p.recorded.det.resize(3024*65);

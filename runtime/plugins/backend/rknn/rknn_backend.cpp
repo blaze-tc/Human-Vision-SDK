@@ -92,18 +92,24 @@ struct Session {
     Diagnostics diagnostic;
     bool borrowed=false,poisoned=false;
     void Publish() noexcept {
-        BackendStageDiagnostics value;
+        BackendStageSample value;
         std::memcpy(value.runtime_version,diagnostic.runtime_version,sizeof(value.runtime_version));
         std::memcpy(value.driver_version,diagnostic.driver_version,sizeof(value.driver_version));
         value.core_mask=diagnostic.core_mask;value.initialize_ms=float(diagnostic.init_ms);
         value.input_set_ms=float(diagnostic.inputs_set_ms);value.execute_ms=float(diagnostic.run_ms);
         value.output_get_ms=float(diagnostic.outputs_get_ms);value.output_release_ms=float(diagnostic.outputs_release_ms);
-        std::snprintf(value.input_path,sizeof(value.input_path),"%s; compared=%u; measured=%u; baseline_ms=%.3f; candidate_ms=%.3f; testing=%s; previous=%s; reason=%s; previous_baseline_ms=%.3f; previous_candidate_ms=%.3f",
-            input_path,qualification.compared,qualification.measured,
-            qualification.measured?qualification.baseline_ms/qualification.measured:0,
-            qualification.measured?qualification.candidate_ms/qualification.measured:0,
-            candidate_available?vendor->InputCandidateName():"none",previous_candidate,previous_reason,
-            previous_baseline_ms,previous_candidate_ms);
+        const auto save=[](auto& dst,const char* text) {
+            size_t i=0;
+            if(text)while(i+1<sizeof(dst)&&text[i]){dst[i]=text[i];++i;}
+            dst[i]=0;
+        };
+        save(value.path,input_path);
+        save(value.testing,candidate_available?vendor->InputCandidateName():"none");
+        save(value.previous,previous_candidate);
+        save(value.reason,previous_reason);
+        value.compared=qualification.compared;value.measured=qualification.measured;
+        value.baseline_ms=qualification.baseline_ms;value.candidate_ms=qualification.candidate_ms;
+        value.previous_baseline_ms=previous_baseline_ms;value.previous_candidate_ms=previous_candidate_ms;
         try { PublishBackendDiagnostics(this,value); } catch (...) {}
     }
     int Release() noexcept {
