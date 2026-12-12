@@ -1,3 +1,22 @@
+## 2026-12-12 独立复现 · 切区后漏读首帧的候选修复
+
+阶段 0 的设备基线仍待测，保留 `192ccb6` 原样。这里仅验证 T11 切区后的身份查找。控制器各读者独立保留最近 64 个记录位置的身份头，跨来源、代次、配置、区域或日志断档时清理索引。切区清空可见帧号、时间戳和身份，保留身体序号供去重。读取错误先于空记录处理。未改原生 ABI、模型或渲染。
+
+在 `HV_TEST_RUNTIME_ROOT` 指向本地阶段 0 Windows Release 的 Unity 2021.3.45f1 隔离工程，先单跑 `ResetLookupKeepsFirstNewBody`，原实现首次查询第 43 帧失败。候选的编辑模式 39/39、播放模式 1/1 均通过，无跳过。用原审计的 `audit_identity.cs` 和同一原生库、输入程序集及 BGR 样本交错复核三轮，控制组第 43 帧首次与重试共 0/6，候选 6/6。两个版本的第 45 帧对照均命中。
+
+本机从候选根目录运行以下命令。脚本固定环境、测试筛选、XML 和日志路径，具体依赖见同级复核记录。Unity 编辑模式筛选 `HumanVisionIndependentRuntimeTests;NativeLiveFrameConsumerTests`，播放模式筛选 `NativeLiveDefaultSamplingFenceTests`。
+
+```powershell
+$lab = 'E:/Project/Human Vision SDK/.codex/rk3588-identity'
+$env:HV_TEST_RUNTIME_ROOT = 'E:/Project/Human Vision SDK/.codex/rk3588-stage0/sdk'
+foreach ($name in 'edit','play','paired-repro','native-m1','compile','demo','verify') {
+    pwsh -NoProfile -File "$lab/recipes/$name.ps1"
+    if ($LASTEXITCODE) { throw $name }
+}
+```
+
+复用未改动的阶段 0 原生 Release，M1 89/89 通过。Python 24/24，Android 托管诊断开关两组、镜像、架构、公开表面及组件目录均通过。首次离线检查缺少被忽略的 CPU 模型，已从阶段 0 补齐并校验哈希。未完成 T12–T14。原探针仍可在两次读取间插入新发布，出现 Raw=43、Sample=44，不能认定快照整体一致。没有目标板性能结论，未合并或发布。
+
 ## 2026-12-12 本地维护 · 复原 Demo 托管编译检查
 
 在 `192ccb6` 运行下列脚本能复现 CS0234，缺失 Input 引用。先补 Input 后暴露 CS0117，Demo 未定义 UNITY_EDITOR，另有 Demo 专属的 GPU 验收构建仍在调用已移除的 CreateGateScene。按 asmdef 的引用顺序为 Editor 和 Android 各自编译依赖，恢复 Demo 内部方法，沿用 `a2229d4^` 的调用方式和既有场景构建逻辑。未修改 UPM 公开 API 或创建场景。

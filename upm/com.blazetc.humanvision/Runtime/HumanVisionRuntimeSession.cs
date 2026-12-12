@@ -169,6 +169,8 @@ namespace HumanVision
             if (_control != null) { if (_control.Copy(0, _buffer, 8, out count, ref _native) != 0) return false; }
             else Check(RuntimeBindings.HV_RuntimeCopy(_handle, 0, _buffer, 8, out count, ref _native), "raw snapshot");
             if (_control != null && _native.BodySequence > 0) {
+                // 切区会保留旧序号。新修订还未发布时，不为已失效的快照追读日志。
+                if (_identity.Size == 0 && _native.BodySequence == previous) { _native = previousStats; return false; }
                 if (!_control.TryGetCanonicalIdentity(_native.Frame, _native.BodySequence, out var identity)) { _native = previousStats; return false; }
                 _identity = identity;
             }
@@ -214,6 +216,8 @@ namespace HumanVision
             if (_control != null) _control.SetRegions(native, revision);
             else Check(RuntimeBindings.HV_RuntimeSetRegions(_handle, native, (uint)native.Length, revision), "region configuration");
             BodyCount = SampledCount = 0; _native.Revision = revision;
+            _identity = default;
+            _native.Frame = _native.Timestamp = 0;
         }
         public bool CopyRegions(long sequence, int[] indices, out long revision)
         { revision = _native.Revision; if (sequence != ResultSequence || indices.Length < BodyCount) return false; Array.Copy(_regions, indices, BodyCount); return true; }

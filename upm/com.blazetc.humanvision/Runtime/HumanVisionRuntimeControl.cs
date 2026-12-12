@@ -6,6 +6,79 @@ using HumanVision.Interop;
 
 namespace HumanVision
 {
+    // 每个读者只保存最近 64 个日志位置的身份头。扫描过的后续记录仍可重试。
+    internal sealed class ObservationIdentityReader
+    {
+        private const int Capacity = 64;
+        private readonly RuntimeObservationHeaderNative[] headers = new RuntimeObservationHeaderNative[Capacity];
+        private ulong cursor;
+        private int count;
+        internal ulong Lost { get; private set; }
+
+        internal void Invalidate()
+        {
+            // 日志在同一控制器内单调递增，切区只使已有身份失效。
+            count = 0;
+        }
+
+        private static bool Matches(in RuntimeObservationHeaderNative entry, long revision, long frame, long body,
+            ulong source, ulong generation, ulong epoch)
+        {
+            return entry.Kind == 0 && entry.RegionRevision == revision && entry.FrameId == frame &&
+                (body == 0 || entry.BodySequence == body) &&
+                (source == 0 || (entry.SourceId == source && entry.Generation == generation && entry.ConfigEpoch == epoch));
+        }
+
+        internal int Find(RuntimeControlBindings.ObservationsFn readOne, IntPtr controller, IntPtr buffer,
+            long revision, long frame, long body, ulong source, ulong generation, ulong epoch,
+            out RuntimeObservationHeaderNative identity)
+        {
+            identity = default;
+            for (int i = 0; i < count; ++i)
+            {
+                ref readonly var cached = ref headers[(int)((cursor - (ulong)i) % Capacity)];
+                if (!Matches(cached, revision, frame, body, source, generation, epoch)) continue;
+                identity = cached;
+                return RuntimeControlBindings.Ok;
+            }
+            for (int i = 0; i < Capacity; ++i)
+            {
+                var read = new RuntimeObservationReadNative { Size = (uint)Marshal.SizeOf<RuntimeObservationReadNative>(), Version = 1 };
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+                long started = Stage0Diagnostics.Mark(0);
+#endif
+                int status = readOne(controller, cursor, buffer, 1, ref read);
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+                Stage0Diagnostics.Mark(body == 0 ? 6 : 5, started, frame: frame, body: body,
+                    value: unchecked((long)read.LostCount), aux: read.Written);
+#endif
+                // 错误也可能返回零条记录，先把原始错误交给控制器处理。
+                if (status != RuntimeControlBindings.Ok) return status;
+                if (read.Written == 0) break;
+                if (read.Written != 1 || read.NextCursor <= cursor)
+                    throw new InvalidOperationException("Invalid HumanVision observation cursor.");
+                var entry = Marshal.PtrToStructure<RuntimeObservationHeaderNative>(buffer);
+                if (entry.Sequence != read.NextCursor)
+                    throw new InvalidOperationException("HumanVision observation sequence differs from its cursor.");
+                if (count != 0)
+                {
+                    ref readonly var last = ref headers[(int)(cursor % Capacity)];
+                    if (read.NextCursor != cursor + 1 || last.SourceId != entry.SourceId ||
+                        last.Generation != entry.Generation || last.ConfigEpoch != entry.ConfigEpoch ||
+                        last.RegionRevision != entry.RegionRevision) Invalidate();
+                }
+                Lost += read.LostCount;
+                cursor = read.NextCursor;
+                headers[(int)(cursor % Capacity)] = entry;
+                if (count < Capacity) ++count;
+                if (!Matches(entry, revision, frame, body, source, generation, epoch)) continue;
+                identity = entry;
+                return RuntimeControlBindings.Ok;
+            }
+            return RuntimeControlBindings.NoData;
+        }
+    }
+
     // This handle is owned only by the new control table. Never pass it to HV_Runtime*.
     internal sealed class HumanVisionRuntimeControl
     {
@@ -20,8 +93,9 @@ namespace HumanVision
         private string actualSource, actualImageService, actualBackend, fallbackReason;
         private bool usesGpuImageService;
         private IntPtr observationBuffer;
-        private ulong copyCursor, progressCursor;
-        private RuntimeObservationHeaderNative copyIdentity, progressIdentity;
+        private readonly ObservationIdentityReader copyReader = new ObservationIdentityReader();
+        private readonly ObservationIdentityReader progressReader = new ObservationIdentityReader();
+        private long activeRevision;
         internal RuntimeStatsV3Native LastStats { get; private set; }
         internal bool Released { get { lock (gate) return released; } }
         internal string LastError { get; private set; } = "";
@@ -103,7 +177,14 @@ namespace HumanVision
         internal void Submit(ref HVVideoFrameNative frame)
         { lock (gate) { if (released || closeRequested) throw new ObjectDisposedException(nameof(HumanVisionRuntimeControl)); Check(api.Submit(controller, ref frame), "controller input submission"); } }
         internal void SetRegions(HVRectNative[] regions, long revision)
-        { lock (gate) { Check(api.SetRegions(controller, regions, (uint)regions.Length, revision), "controller regions"); } }
+        {
+            lock (gate) {
+                Check(api.SetRegions(controller, regions, (uint)regions.Length, revision), "controller regions");
+                activeRevision = revision;
+                copyReader.Invalidate();
+                progressReader.Invalidate();
+            }
+        }
         internal bool TryGetStats(out RuntimeStatsV3Native stats)
         {
             lock (gate) {
@@ -126,15 +207,15 @@ namespace HumanVision
                     usesGpuImageService = caps.UsesGpuImageService != 0; nextCapabilitiesAt = now + 250000;
                 }
                 long capture = stats.Runtime.CaptureTimestampUs;
-                var identity = progressIdentity;
-                if (stats.Runtime.SourceFrameId > 0 && !FindIdentity(stats.Runtime.SourceFrameId, 0, ref progressCursor, ref identity)) return false;
-                if (stats.Runtime.SourceFrameId > 0 && stats.SourceId != 0 &&
-                    (identity.SourceId != stats.SourceId || identity.Generation != stats.Generation || identity.ConfigEpoch != stats.ConfigEpoch)) return false;
-                progressIdentity = identity;
+                RuntimeObservationHeaderNative identity = default;
+                bool published = stats.Runtime.SourceFrameId > 0 || stats.Runtime.FreshObservationFrames > 0;
+                bool found = published && FindIdentity(progressReader, stats.Runtime.SourceFrameId, 0,
+                    stats.SourceId, stats.Generation, stats.ConfigEpoch, out identity);
+                if (!found && stats.Runtime.SourceFrameId > 0) return false;
                 progress = new HumanVisionRuntimeProgress {
-                    SourceId = stats.Runtime.SourceFrameId > 0 ? identity.SourceId : stats.SourceId,
-                    Generation = stats.Runtime.SourceFrameId > 0 ? identity.Generation : stats.Generation,
-                    ConfigEpoch = stats.Runtime.SourceFrameId > 0 && stats.SourceId != 0 ? identity.ConfigEpoch : stats.ConfigEpoch,
+                    SourceId = found ? identity.SourceId : stats.SourceId,
+                    Generation = found ? identity.Generation : stats.Generation,
+                    ConfigEpoch = found && stats.SourceId != 0 ? identity.ConfigEpoch : stats.ConfigEpoch,
                     FrameId = stats.Runtime.SourceFrameId, InputFrameId = stats.FrameId,
                     NativeInputFrames = stats.NativeInputFrames, NativeFreshFrames = stats.Runtime.FreshObservationFrames,
                     InputErrors = stats.InputErrors, RuntimeErrors = stats.RuntimeErrors, ResultOverruns = stats.JournalOverruns,
@@ -171,32 +252,19 @@ namespace HumanVision
         internal bool TryGetCanonicalIdentity(long frameId, long sequence, out RuntimeObservationHeaderNative identity)
         {
             lock (gate) {
-                identity = copyIdentity;
-                if (released || closeRequested || !FindIdentity(frameId, sequence, ref copyCursor, ref identity)) return false;
-                copyIdentity = identity; return true;
+                identity = default;
+                return !released && !closeRequested &&
+                    FindIdentity(copyReader, frameId, sequence, 0, 0, 0, out identity);
             }
         }
-        private bool FindIdentity(long frameId, long sequence, ref ulong cursor, ref RuntimeObservationHeaderNative identity)
+        private bool FindIdentity(ObservationIdentityReader reader, long frame, long body,
+            ulong source, ulong generation, ulong epoch, out RuntimeObservationHeaderNative identity)
         {
-            if (identity.Kind == 0 && identity.Size != 0 && identity.FrameId == frameId && (sequence == 0 || identity.BodySequence == sequence)) return true;
-            for (int i = 0; i < 64; i++) {
-                var read = new RuntimeObservationReadNative { Size = (uint)Marshal.SizeOf<RuntimeObservationReadNative>(), Version = 1 };
-#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
-                long started = Stage0Diagnostics.Mark(0);
-#endif
-                int result = api.ReadObservations(controller, cursor, observationBuffer, 1, ref read);
-#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
-                Stage0Diagnostics.Mark(sequence == 0 ? 6 : 5, started, frame: frameId, body: sequence,
-                    value: unchecked((long)read.LostCount), aux: read.Written);
-#endif
-                if (result == RuntimeControlBindings.NoData || read.Written == 0) break;
-                Check(result, "canonical identity journal"); cursor = read.NextCursor;
-                var entry = Marshal.PtrToStructure<RuntimeObservationHeaderNative>(observationBuffer);
-                if (entry.Kind != 0) continue;
-                identity = entry;
-                if (entry.FrameId == frameId && (sequence == 0 || entry.BodySequence == sequence)) return true;
-            }
-            return false;
+            int status = reader.Find(api.ReadObservations, controller, observationBuffer, activeRevision,
+                frame, body, source, generation, epoch, out identity);
+            if (status == RuntimeControlBindings.NoData) return false;
+            Check(status, "canonical identity journal");
+            return true;
         }
         private static string SemanticBackend(string backend)
         {
