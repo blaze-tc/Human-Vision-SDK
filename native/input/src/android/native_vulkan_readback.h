@@ -50,6 +50,14 @@ int CopyNativeReadback(State& s,uint32_t i,uint64_t gen,uint64_t seq,
   reader.FinishLocked();
   return valid ? HV_INPUT_OK : HV_INPUT_NO_FRAME;
 }
+enum class FencePoll { Again, Signaled, Failed };
+template<class Poll> bool WaitForNativeProof(Poll poll,unsigned attempts) {
+  while(attempts--) {
+    const auto status=poll();
+    if(status!=FencePoll::Again)return status==FencePoll::Signaled;
+  }
+  return false;
+}
 enum class NativeReadbackProof { WaitFailed, InvalidateFailed, Visible };
 // A coherent allocation still needs the submission fence. Noncoherent staging
 // additionally requires cache invalidation after that fence signals.

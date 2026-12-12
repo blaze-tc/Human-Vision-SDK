@@ -230,6 +230,7 @@ void Session::Decode() {
           generation=native_surfaces.SetFormat(format);
           std::lock_guard<std::mutex> lock(mutex);
           info.generation=generation;
+          if(native_output)native_output->BeginGeneration(generation);
         }
         AMediaFormat_delete(actual); continue;
       }

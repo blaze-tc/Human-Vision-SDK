@@ -1,9 +1,57 @@
 #include "live_bridge_state.h"
 #include "live_device_lifetime.h"
 #include <iostream>
+#include <future>
+#include <chrono>
 #define CHECK(x) do { if(!(x)){std::cerr<<__LINE__<<": " #x "\n";return 1;} }while(false)
 using hvinput::LiveBridgeState;
+// Pause inside the same exclusive driver reservation used by RenderLive and
+// SubmitLive. Poll must be able to return Busy while a driver owns the ledger.
+static int InlineAndDeferredSubmitVsStop() {
+ for(bool deferred:{false,true}){
+  std::mutex mutex;
+  hvinput::LiveDispatch dispatch;
+  LiveBridgeState s;
+  CHECK(s.Bind(42)&&s.QueueEvent());
+  CHECK(s.Begin(5,19)>=0);s.QueueSubmission();
+  if(deferred)s.EventFinished();
+  std::promise<void> entered,resume;
+  auto released=resume.get_future();
+  auto submit=std::async(std::launch::async,[&]{
+   hvinput::LiveDriverOperation driver(mutex,dispatch,s);
+   entered.set_value();
+   released.wait_for(std::chrono::seconds(2));
+   s.SubmissionFinished();
+  });
+  entered.get_future().wait();
+  auto poll=std::async(std::launch::async,[&]{
+   std::lock_guard<std::mutex> lock(mutex);
+   if(!dispatch.Busy())return false;
+   dispatch.Stop(s,true);
+   return dispatch.Busy();
+  });
+  const bool free=poll.wait_for(std::chrono::milliseconds(200))==std::future_status::ready;
+  resume.set_value();submit.get();
+  CHECK(free&&poll.get()&&!dispatch.Busy());
+  CHECK(s.Closing()&&!s.Finish(true));
+  if(!deferred)s.EventFinished();
+  CHECK(s.Retired()&&s.Acquire(0)<0);
+ }
+ return 0;
+}
+static int NoNewImageStillRetires(){
+ LiveBridgeState s;CHECK(s.Bind(1));
+ CHECK(s.CanSkipPump(false,false));
+ CHECK(!s.CanSkipPump(true,false)&&!s.CanSkipPump(false,true));
+ CHECK(s.Begin(1,1)>=0&&!s.CanSkipPump(false,false));
+ CHECK(s.Finish(true));int slot=s.Acquire(0);CHECK(slot>=0);
+ s.RetireTargets();CHECK(!s.CanSkipPump(false,false));
+ CHECK(s.Release(slot,1,1));s.Close();CHECK(!s.CanSkipPump(false,false)&&s.Retired());
+ return 0;
+}
 int main(){
+ CHECK(InlineAndDeferredSubmitVsStop()==0);
+ CHECK(NoNewImageStillRetires()==0);
  hvinput::LiveDeviceLifetime device;
  CHECK(!device.Acquire().Epoch());
  device.Activate();

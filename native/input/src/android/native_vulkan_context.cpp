@@ -416,12 +416,27 @@ void NativeVulkanContext::DestroyLive() {
 }
 bool NativeVulkanContext::PrepareLive(uint32_t width,uint32_t height) {
   if(width==live_width_&&height==live_height_&&live_slots[0].ahb)return true;
+  // Live 可见尺寸及传输用途与分析 AHB 不同，不能直接套用分析图的 usage。
+  VkPhysicalDeviceExternalImageFormatInfo ext{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO};
+  ext.handleType=ahb_handle;
+  VkPhysicalDeviceImageFormatInfo2 format{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,&ext};
+  format.format=rgba;format.type=VK_IMAGE_TYPE_2D;format.tiling=VK_IMAGE_TILING_OPTIMAL;
+  format.usage=output_usage|VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  VkAndroidHardwareBufferUsageANDROID usage{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_USAGE_ANDROID};
+  VkExternalImageFormatProperties properties{VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,&usage};
+  VkImageFormatProperties2 caps{VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,&properties};
+  const auto inspect=reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+      proc_(instance_,"vkGetPhysicalDeviceImageFormatProperties2"));
+  if(!inspect||inspect(physical,&format,&caps)!=VK_SUCCESS||
+     !(properties.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)||
+     width>caps.imageFormatProperties.maxExtent.width||height>caps.imageFormatProperties.maxExtent.height)
+    return Fail("Original live RGBA8 extent or sampled/transfer import unsupported");
   std::array<NativeRgbaSlot,3> next{};
   VkImage scratch{};VkDeviceMemory memory{};VkImageView view{};
   bool ready=MakeScratch(width,height,scratch,memory,view);
   for(auto& slot:next) {
     if(!ready)break;
-    slot.usage=slots[0].usage;
+    slot.usage=usage.androidHardwareBufferUsage|AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
     ready=MakeOutput(slot,false,width,height,true);
   }
   if(!ready) {
@@ -603,7 +618,8 @@ bool NativeVulkanContext::RunFence(NativeRgbaSlot *analysis,NativeRgbaSlot *live
   submit.pSignalSemaphores = &ready_;
   VkResult submitted = HV0_TIMED("convert_submit",QueueSubmit(queue_, 1, &submit, fence_));
   if (!Check(submitted, "submit native conversion")) {
-    unfenced = submitted == VK_ERROR_DEVICE_LOST;
+    // Only the two specified out-of-memory failures guarantee unchanged resources.
+    unfenced = submitted != VK_ERROR_OUT_OF_HOST_MEMORY && submitted != VK_ERROR_OUT_OF_DEVICE_MEMORY;
     return false;
   }
   unfenced = true;
@@ -623,8 +639,15 @@ bool NativeVulkanContext::RunFence(NativeRgbaSlot *analysis,NativeRgbaSlot *live
   auto proof_state = CompleteNativeReadback(
       !slot.staging || slot.coherent,
       [&] {
-        return Check(HV0_TIMED("convert_fence_cpu",WaitForFences(device, 1, &fence_, VK_TRUE, UINT64_MAX)),
-                     "wait actual conversion fence");
+        // 只有真实信号才允许复用。超时保留 unfenced，隔离设备和图像。
+        VkResult result=VK_TIMEOUT;
+        const bool ready=WaitForNativeProof([&] {
+          result=HV0_TIMED("convert_fence_cpu",WaitForFences(device,1,&fence_,VK_TRUE,50000000ULL));
+          if(result==VK_TIMEOUT)return FencePoll::Again;
+          return result==VK_SUCCESS?FencePoll::Signaled:FencePoll::Failed;
+        },100);
+        if(!ready)return Check(result,"wait conversion fence, no proof after failure or timeout, restart required");
+        return true;
       },
       [&] {
         VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};

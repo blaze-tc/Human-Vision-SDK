@@ -171,11 +171,22 @@ bool NativeVulkanImageService::Open(const HV_InputNativeOptionsV1 &config,
   s.worker = std::thread(&State::Run, &s);
   return true;
 }
+void NativeVulkanImageService::BeginGeneration(uint64_t generation) {
+  auto &s=*state_;
+  std::lock_guard<std::mutex> lock(s.mutex);
+  if(generation<=s.generation)return;
+  s.generation=generation;
+  s.slots.RevokeReads();s.slots.Invalidate();s.live_slots.Invalidate();
+  s.live_available=false;s.capture.Invalidate();
+  s.crop_width=s.crop_height=s.source_width=s.source_height=0;
+  s.pending.Reset();s.changed.notify_all();
+}
 void NativeVulkanImageService::Queue(AndroidDecodedImage &image) {
   auto &s = *state_;
   HV0_LOCK(lock,s.mutex,"lock.image_queue");
   if (s.closing || s.draining || s.source.stop)
     return;
+  if (image.generation < s.generation) return;
   if (image.generation != s.generation) {
     if (s.generation)
       s.capture.Invalidate();
@@ -350,7 +361,7 @@ int NativeVulkanImageService::ConfigureLive(const HV_InputLiveConfigV1& config,
 int NativeVulkanImageService::LiveGeometry(HV_InputLiveGeometryV1& geometry) {
   auto& s=*state_;HV0_LOCK(lock,s.mutex,"lock.live_geometry");
   if(!s.live_error.empty())return HV_INPUT_ERROR;
-  if(s.closing||s.source.stop||!s.live_config.enabled||!s.generation)return HV_INPUT_NO_FRAME;
+  if(s.closing||s.source.stop||s.source.state!=HV_INPUT_STREAMING||!s.live_config.enabled||!s.generation||!s.crop_width)return HV_INPUT_NO_FRAME;
   NativeLiveFit fit{};
   if(!FitNativeLive(s.crop_width,s.crop_height,s.live_config.rotation_degrees,
                    s.live_config.max_width,s.live_config.max_height,fit))return HV_INPUT_NO_FRAME;
@@ -358,9 +369,15 @@ int NativeVulkanImageService::LiveGeometry(HV_InputLiveGeometryV1& geometry) {
     fit.width,fit.height,s.live_config.rotation_degrees,s.live_config.mirror_x};
   return HV_INPUT_OK;
 }
+bool NativeVulkanImageService::HasLiveAfter(uint64_t after) {
+  auto &s=*state_;
+  std::unique_lock<std::mutex> lock(s.mutex,std::try_to_lock);
+  // 争用时不合并，实际领取仍复核槽位。
+  return !lock || s.live_slots.Available(after);
+}
 int NativeVulkanImageService::AcquireLive(uint64_t after,HV_InputNativeFrameV1& frame) {
   auto& s=*state_;HV0_LOCK(lock,s.mutex,"lock.acquire_live");
-  if(s.closing||s.source.stop||!s.live_config.enabled)return HV_INPUT_NO_FRAME;
+  if(s.closing||s.source.stop||s.source.state!=HV_INPUT_STREAMING||!s.live_config.enabled)return HV_INPUT_NO_FRAME;
   int index=s.live_slots.Acquire(after);if(index<0)return HV_INPUT_NO_FRAME;
   frame=s.gpu.live_slots[index].frame;
   // Both branches were published only after WaitForFences completed. The live

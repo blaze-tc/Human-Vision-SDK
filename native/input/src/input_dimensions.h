@@ -33,6 +33,11 @@ inline bool ResolveInputDecoderHint(uint32_t max_width, uint32_t max_height,
                                      uint32_t& width, uint32_t& height) {
   width = height = 0;
   if (!ValidInputBounds(max_width, max_height)) return false;
+  // Use the analysis limit only if stream metadata is missing.
+  if (source_width && source_height) {
+    if (!max_width) return FitInputDimensions(source_width, source_height, 0, 0, width, height);
+    width = source_width; height = source_height; return true;
+  }
   if (max_width) { width = max_width; height = max_height; return true; }
   return FitInputDimensions(source_width, source_height, 0, 0, width, height);
 }

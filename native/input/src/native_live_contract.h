@@ -5,6 +5,9 @@
 #include <cstdint>
 
 namespace hvinput {
+inline bool LiveGenerationReady(uint64_t decoder,uint64_t image,bool streaming) noexcept {
+  return streaming && decoder && decoder==image;
+}
 struct NativeOutputReservation { int analysis=-1, live=-1; };
 inline bool CanConfigureNativeLiveMetadata(bool configured,bool working,
                                            bool closing,bool draining,bool stopped) {

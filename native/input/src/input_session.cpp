@@ -6,6 +6,7 @@
 #ifdef __ANDROID__
 #include "android/input_vulkan_private.h"
 #include "android/native_vulkan_image_service.h"
+#include "native_live_contract.h"
 #include "android_input_vulkan.h"
 #endif
 #include <cstring>
@@ -69,6 +70,9 @@ void Session::Run() noexcept {
     {
       std::lock_guard<std::mutex> lock(mutex);
       ++info.generation;
+#ifdef __ANDROID__
+      if(native_output)native_output->BeginGeneration(info.generation);
+#endif
       latest.clear();
       info.width = info.height = info.stride_bytes = info.rgba_bytes = 0;
     }
@@ -268,9 +272,17 @@ HV_INPUT_API int HV_INPUT_CALL HV_Input_GetSourceProgressV1(HV_InputHandle h,HV_
 #ifdef __ANDROID__
   if(!h->native_output)return HV_INPUT_INVALID;
   *out={};out->size=sizeof(*out);out->version=1;
+  // Publish decoder and image identity together. Never leak geometry from an older generation.
+  std::lock_guard<std::mutex> lock(h->mutex);
   out->decoded_frames=h->decoded_frames.load();out->acquired_frames=h->acquired_frames.load();
-  out->timestamp_us=hvinput::NowUs();HV_Input_GetState(h,&out->state);
+  out->timestamp_us=hvinput::NowUs();
+  out->state=h->state.load();
+  if(h->stop&&out->state!=HV_INPUT_FAILED)out->state=HV_INPUT_CLOSING;
   h->native_output->FillProgress(*out);
+  if(!hvinput::LiveGenerationReady(h->info.generation,out->generation,out->state==HV_INPUT_STREAMING)){
+    out->generation=h->info.generation;
+    out->live_available=out->source_width=out->source_height=out->live_width=out->live_height=0;
+  }
   return HV_INPUT_OK;
 #else
   return HV_INPUT_INVALID;

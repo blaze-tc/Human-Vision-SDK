@@ -102,6 +102,12 @@ int ReleaseDuringUnlockedCopy(unsigned width, unsigned height) {
 }
 }
 int main() {
+  // RetireWithoutFenceProof: only an observed signal permits retirement.
+  int calls=0;
+  CHECK(WaitForNativeProof([&]{return ++calls==3?FencePoll::Signaled:FencePoll::Again;},4));
+  CHECK(calls==3);
+  calls=0;CHECK(!WaitForNativeProof([&]{++calls;return FencePoll::Again;},5));CHECK(calls==5);
+  calls=0;CHECK(!WaitForNativeProof([&]{++calls;return FencePoll::Failed;},5));CHECK(calls==1);
   CHECK(ReleaseDuringUnlockedCopy(640,360)==0);
   CHECK(ReleaseDuringUnlockedCopy(960,540)==0);
   int waits = 0, invalidations = 0;

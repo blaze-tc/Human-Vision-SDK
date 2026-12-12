@@ -14,6 +14,7 @@ public:
   explicit NativeVulkanImageService(Session &);
   ~NativeVulkanImageService();
   bool Open(const HV_InputNativeOptionsV1 &, std::string &error);
+  void BeginGeneration(uint64_t);
   void Queue(AndroidDecodedImage &);
   void Removed(AImageReader *, AHardwareBuffer *);
   void DrainReader();
@@ -28,6 +29,7 @@ public:
   int Release(uint32_t, uint64_t, uint64_t);
   int ConfigureLive(const HV_InputLiveConfigV1 &, std::string &error);
   int LiveGeometry(HV_InputLiveGeometryV1 &);
+  bool HasLiveAfter(uint64_t after);
   int AcquireLive(uint64_t, HV_InputNativeFrameV1 &);
   int ReleaseLive(uint32_t, uint64_t, uint64_t);
   void FillProgress(HV_InputSourceProgressV1 &);

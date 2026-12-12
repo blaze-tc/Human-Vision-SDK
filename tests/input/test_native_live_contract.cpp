@@ -14,6 +14,13 @@ static_assert(offsetof(HV_InputLiveGeometryV1, generation) == 8);
 static_assert(offsetof(HV_InputSourceProgressV1, generation) == 8);
 static_assert(sizeof(HV_InputLiveConfigV1) == 32);
 
+static int ReconnectedBeforeQueue() {
+  CHECK(!LiveGenerationReady(8,7,true));
+  CHECK(!LiveGenerationReady(8,8,false));
+  CHECK(!LiveGenerationReady(0,0,true));
+  CHECK(LiveGenerationReady(8,8,true));
+  return 0;
+}
 int main() {
   // This is the actual production configuration gate used by ConfigureLive.
   // First attach publishes metadata only; the active analysis submission owns
@@ -40,9 +47,17 @@ int main() {
   CHECK(!ValidNativeLiveOptions(0,0,45,0,1,0));
   CHECK(!ValidNativeLiveOptions(0,0,0,0,1,1));
   uint32_t decoder_width=0,decoder_height=0;
+  CHECK(ReconnectedBeforeQueue()==0);
   CHECK(ResolveInputDecoderHint(0,0,1920,1080,decoder_width,decoder_height) && decoder_width==1920 && decoder_height==1080);
   CHECK(ResolveInputDecoderHint(0,0,3840,2160,decoder_width,decoder_height) && decoder_width==3840 && decoder_height==2160);
-  CHECK(ResolveInputDecoderHint(512,288,1920,1080,decoder_width,decoder_height) && decoder_width==512 && decoder_height==288);
+  CHECK(ResolveInputDecoderHint(512,288,1920,1080,decoder_width,decoder_height) && decoder_width==1920 && decoder_height==1080);
+  // VisibleCropDrivesContract: analysis limits never replace a known SPS hint.
+  for(uint32_t w:{640u,960u}) {
+    CHECK(ResolveInputDecoderHint(w,w*9/16,3840,2160,decoder_width,decoder_height));
+    CHECK(decoder_width==3840 && decoder_height==2160);
+    CHECK(ResolveInputDecoderHint(w,w*9/16,0,0,decoder_width,decoder_height));
+    CHECK(decoder_width==w && decoder_height==w*9/16);
+  }
   CHECK(!ResolveInputDecoderHint(0,0,0,0,decoder_width,decoder_height));
   CHECK(!ResolveInputDecoderHint(0,1080,1920,1080,decoder_width,decoder_height));
   CHECK(FitNativeLive(1920,1080,0,1920,1080,fit) && fit.width==1920 && fit.height==1080);
