@@ -88,7 +88,17 @@ void BodyServices::Observe(const HV_ObservationFrameV1& frame,int64_t revision,b
  auto assignment=Assign(costs,n);int target[8];std::fill_n(target,8,-1);
  for(int i=0;i<active;++i){int j=assignment[i];if(j>=0&&j<num&&costs[i][j]<1.2F)target[j]=slots[i];}
  for(int j=0;j<num;++j){int slot=target[j];if(slot<0){
-   for(int k=0;k<tracking_capacity;++k)if(!tracks_[k].active){slot=k;break;}
+   // A confirmed region winner owns its display slot immediately. Keep a
+   // missing track for re-association only while that region has no winner.
+   // Prefer this slot even when spare capacity exists, or Sample can show both.
+   if(region_count_&&regions[j]>=0&&(!crop_track_ids||crop_track_ids[obs[j]]<=0)){
+    for(int k=0;k<tracking_capacity;++k){
+     if(tracks_[k].active&&tracks_[k].crop_track_id<=0&&
+        tracks_[k].raw.region_index==regions[j]&&
+        std::find(target,target+num,k)==target+num){slot=k;break;}
+    }
+   }
+   if(slot<0)for(int k=0;k<tracking_capacity;++k)if(!tracks_[k].active){slot=k;break;}
    if(slot<0&&crop_track_ids&&crop_track_ids[obs[j]]>0){
     // This is a complete GPU observation. A current crop may replace an old
     // unsupported identity immediately when every public track slot is full.

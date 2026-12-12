@@ -13,6 +13,40 @@ HV_ObservationFrameV1 Crowd(int64_t time) {
  return f;
 }
 }
+TEST(CommonServices, FullSpareZeroAndReentry) {
+ for(int count : {1,2,4,6,8})for(int capacity : {count,8}){
+  HV_Rect regions[8]{};int32_t indices[8]{};
+  for(int i=0;i<count;++i){regions[i]={float(i)/count,0,1.f/count,1};indices[i]=i;}
+  BodyServices s;s.Configure(capacity,regions,count,1);
+  auto tick=[&](int ms,float y,int people){
+   HV_ObservationFrameV1 f{};f.width=640;f.height=360;f.source_timestamp_us=1000000+ms*1000;
+   f.source_frame_id=ms+1;f.body_count=people;
+   for(int i=0;i<people;++i){
+    auto& b=f.bodies[i];b.bbox_px={(i+.5f)*640/count-32,i?30.f:y,64,110};b.confidence=.95f;
+   }
+   s.Observe(f,1,true,indices);
+  };
+  tick(0,30,count);auto first=s.Raw();ASSERT_EQ(first.count,count);
+  int64_t replacement=0;
+  for(int ms : {34,100,400,799,800,834}){
+   SCOPED_TRACE(::testing::Message()<<"capacity="<<capacity<<" people="<<count<<" ms="<<ms);
+   tick(ms,205,count);auto raw=s.Raw();auto sample=s.Sample(1000000+ms*1000);
+   ASSERT_EQ(raw.count,count);ASSERT_EQ(sample.count,count);
+   if(!replacement)replacement=raw.bodies[0].track_id;
+   EXPECT_NE(replacement,first.bodies[0].track_id);
+   for(int i=0;i<count;++i){
+    EXPECT_EQ(raw.bodies[i].region_index,i);
+    EXPECT_EQ(raw.bodies[i].track_id,i?first.bodies[i].track_id:replacement);
+    EXPECT_EQ(sample.bodies[i].track_id,raw.bodies[i].track_id);
+   }
+  }
+  tick(868,0,0);EXPECT_EQ(s.Raw().count,0u);
+  tick(902,205,count);ASSERT_EQ(s.Raw().count,count);
+  EXPECT_EQ(s.Raw().bodies[0].track_id,replacement);
+  tick(1802,0,0);EXPECT_EQ(s.Sample(2802000).count,0u);
+ }
+}
+
 TEST(CommonServices, CrowdSelectsFrontCompletePeopleAndKeepsSlotsAcrossOrderJitter) {
  BodyServices s;s.Configure(4,nullptr,0,1);int32_t ids[]{1,2,3,4,5,6,7};
  auto f=Crowd(1000000);for(auto& j:f.bodies[6].joints)j.valid=0; // Closest, but not a usable skeleton.
