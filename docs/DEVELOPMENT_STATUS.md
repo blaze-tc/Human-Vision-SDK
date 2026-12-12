@@ -1,3 +1,14 @@
+## 2026-12-12 本地维护 · 复原 Demo 托管编译检查
+
+在 `192ccb6` 运行下列脚本能复现 CS0234，缺失 Input 引用。先补 Input 后暴露 CS0117，Demo 未定义 UNITY_EDITOR，另有 Demo 专属的 GPU 验收构建仍在调用已移除的 CreateGateScene。按 asmdef 的引用顺序为 Editor 和 Android 各自编译依赖，恢复 Demo 内部方法，沿用 `a2229d4^` 的调用方式和既有场景构建逻辑。未修改 UPM 公开 API 或创建场景。
+
+```powershell
+$lab = 'E:/Project/Human Vision SDK/.codex/rk3588-identity'
+pwsh -NoProfile -File tools/package/compile_managed.ps1 -UiAssembly "$lab/Unity/Library/ScriptAssemblies/UnityEngine.UI.dll"
+```
+
+在隔离分支通过，逐项验证 Editor 的 Input、Runtime、Demo、Editor 和 Android 的 Input、Runtime、Demo 共 7 个输出及引用路径和编译宏。保留序列化字段等 CS0649 警告，未执行 Android GPU 场景打包或真机运行。复核见本地 `recipes/demo.ps1`。
+
 ## 2026-12-12 阶段 0 补充 · Unity 整帧停顿
 
 四人跨栏场景按整个画面的帧间隔验收，单列开场和比赛。离线分析新增 `whole_frame`，对超过 50 ms 的 Unity 或实际呈现间隔逐个列出时间、同锁持有区间、主线程等待、渲染调用和后台工作。拒绝用缺失帧或暂停补出假长帧，损坏的采集不用于线程归因。保留独立呈现数据和原始帧数。见 [采集手册](../tools/test/stage0/README.md)。

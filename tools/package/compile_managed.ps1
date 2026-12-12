@@ -11,26 +11,29 @@ $references = @(Get-ChildItem "$UnityData/NetStandard/ref/2.1.0" -Filter '*.dll'
 $baseArgs = @('/nologo','/target:library','/unsafe','/langversion:9','/nostdlib+')
 $refArgs = @($references | ForEach-Object { '/reference:"' + $_.FullName + '"' })
 $refArgs += '/reference:"' + $UiAssembly + '"'
-foreach ($part in @('Runtime','Demo','Editor')) {
-    $arguments = $baseArgs + $refArgs + ('/out:"' + $output.FullName + '/HumanVision.' + $part + '.dll"')
-    if ($part -ne 'Runtime') { $arguments += '/reference:"' + $output.FullName + '/HumanVision.Runtime.dll"' }
-    if ($part -eq 'Editor') {
-        $arguments += '/reference:"' + $output.FullName + '/HumanVision.Demo.dll"'
-        $arguments += '/define:UNITY_EDITOR'
+# 依照 asmdef 的顺序编译。Android 的三个程序集都必须使用同一组平台宏。
+function Invoke-HumanVisionManagedCompile {
+    param([string]$Part, [switch]$Android)
+    $dest = if ($Android) { $androidOutput.FullName } else { $output.FullName }
+    $source = if ($Part -eq 'Input') { "$root/upm/com.blazetc.humanvision.input/Runtime" }
+              else { "$root/unity/HumanVisionDemo/Assets/HumanVision/$Part" }
+    $arguments = $baseArgs + $refArgs + ('/out:"' + $dest + '/HumanVision.' + $Part + '.dll"')
+    if ($Android) { $arguments += '/define:UNITY_ANDROID' }
+    else { $arguments += '/define:UNITY_EDITOR' }
+    if ($Part -ne 'Input') { $arguments += '/reference:"' + $dest + '/HumanVision.Input.dll"' }
+    if ($Part -in 'Demo','Editor') { $arguments += '/reference:"' + $dest + '/HumanVision.Runtime.dll"' }
+    if ($Part -eq 'Editor') {
+        $arguments += '/reference:"' + $dest + '/HumanVision.Demo.dll"'
         $arguments += Get-ChildItem "$UnityData/Managed" -Filter 'UnityEditor*.dll' | Where-Object Name -ne 'UnityEditor.dll' | ForEach-Object { '/reference:"' + $_.FullName + '"' }
     }
-    $arguments += Get-ChildItem "$root/unity/HumanVisionDemo/Assets/HumanVision/$part" -Recurse -Filter '*.cs' | ForEach-Object { '"' + $_.FullName + '"' }
-    $response = Join-Path $output.FullName "$part.rsp"
-    $arguments | Set-Content $response
+    $arguments += Get-ChildItem -LiteralPath $source -Recurse -Filter '*.cs' | ForEach-Object { '"' + $_.FullName + '"' }
+    $suffix = if ($Android) { 'Android' } else { '' }
+    $response = Join-Path $output.FullName "$Part$suffix.rsp"
+    $arguments | Set-Content -LiteralPath $response -Encoding utf8
     & "$UnityData/MonoBleedingEdge/bin/mono.exe" "$UnityData/MonoBleedingEdge/lib/mono/msbuild/Current/bin/Roslyn/csc.exe" "@$response"
-    if ($LASTEXITCODE -ne 0) { throw "$part assembly compilation failed" }
+    if ($LASTEXITCODE -ne 0) { throw "$Part$suffix assembly compilation failed" }
 }
+foreach ($part in 'Input','Runtime','Demo','Editor') { Invoke-HumanVisionManagedCompile -Part $part }
 $androidOutput = New-Item (Join-Path $output.FullName 'Android') -ItemType Directory -Force
-$androidArgs = Get-Content (Join-Path $output.FullName 'Demo.rsp') | Where-Object { $_ -notlike '/out:*' }
-$androidArgs += '/define:UNITY_ANDROID'
-$androidArgs += '/out:"' + $androidOutput.FullName + '/HumanVision.Demo.dll"'
-$androidResponse = Join-Path $output.FullName 'DemoAndroid.rsp'
-$androidArgs | Set-Content $androidResponse
-& "$UnityData/MonoBleedingEdge/bin/mono.exe" "$UnityData/MonoBleedingEdge/lib/mono/msbuild/Current/bin/Roslyn/csc.exe" "@$androidResponse"
-if ($LASTEXITCODE -ne 0) { throw 'Android conditional managed compilation failed' }
+foreach ($part in 'Input','Runtime','Demo') { Invoke-HumanVisionManagedCompile -Part $part -Android }
 Write-Output 'Managed assemblies and Android conditional code compiled. No Unity runtime or test execution.'

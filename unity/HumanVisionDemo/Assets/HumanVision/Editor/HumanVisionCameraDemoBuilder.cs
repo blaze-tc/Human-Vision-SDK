@@ -12,6 +12,11 @@ namespace HumanVision.Editor
     {
         public static void CreateScene() { HumanVisionUnifiedDemoBuilder.CreateScenes(); }
         public static void CreateSettingsScene() { CreatePair(true); }
+        // 仅供 Demo 的 GPU 验收构建使用，沿用调用方已经预留的场景路径。
+        internal static void CreateGateScene(string path)
+        {
+            Build(path, "Assets/Scenes/HumanVisionCameraSettings.unity", false);
+        }
         private static void CreatePair(bool openSettings)
         {
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
