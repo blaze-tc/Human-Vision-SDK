@@ -24,6 +24,66 @@ namespace HumanVision.Tests
         }
         [TearDown] public void Cleanup() { Directory.Delete(root, true); }
 
+        [Test] public void PreparedInstallationNeverPublishesBadBytesAndReusesVerifiedMove()
+        {
+            string source = Path.Combine(root, "payload.partial"), target = Path.Combine(root, "payload");
+            File.WriteAllText(target, "previous");
+            File.WriteAllText(source, "replacement");
+            var expected = Hash(source);
+            int reads = 0;
+            var files = new HumanVisionRuntimeData.VerifiedFiles(
+                path => new HumanVisionRuntimeData.FileVersion { Inode = 42, ChangeNanos = path == source ? 5 : 6 },
+                path => { reads++; return Hash(path); });
+            Assert.Throws<InvalidDataException>(() => files.Install(source, target, new string('0', 64)));
+            Assert.AreEqual("previous", File.ReadAllText(target));
+            files.Install(source, target, expected);
+            Assert.False(File.Exists(source));
+            Assert.AreEqual("replacement", File.ReadAllText(target));
+            Assert.True(files.Matches(target, expected));
+            Assert.AreEqual(2, reads);
+        }
+
+        [Test] public void PreparedHashesRequireTheSameFileVersionAndDigest()
+        {
+            var path = Path.Combine(root, "payload");
+            File.WriteAllText(path, "abc");
+            string expected = Hash(path);
+            long revision = 1;
+            int reads = 0;
+            var files = new HumanVisionRuntimeData.VerifiedFiles(
+                _ => new HumanVisionRuntimeData.FileVersion { ChangeNanos = revision },
+                p => { reads++; return Hash(p); });
+            Assert.IsTrue(files.Verify(path, expected));
+            Assert.IsTrue(files.Matches(path, expected));
+            Assert.AreEqual(1, reads, "A successful preparation may reuse only its own verified digest.");
+            Assert.IsFalse(files.Matches(path, new string('0', 64)));
+            Assert.AreEqual(2, reads);
+            DateTime before = File.GetLastWriteTimeUtc(path);
+            File.WriteAllText(path, "xyz");
+            File.SetLastWriteTimeUtc(path, before);
+            revision++;
+            Assert.IsFalse(files.Matches(path, expected));
+            Assert.AreEqual(3, reads, "Equal size and modification time do not prove identity.");
+            Assert.IsFalse(files.Verify(path, expected));
+            File.Delete(path);
+            Assert.IsFalse(files.Matches(path, expected));
+        }
+
+        [Test] public void PreparedHashesNeverReuseUnknownOrUnstableIdentity()
+        {
+            var path = Path.Combine(root, "payload");
+            File.WriteAllText(path, "abc");
+            int reads = 0;
+            var files = new HumanVisionRuntimeData.VerifiedFiles(_ => null, p => { reads++; return Hash(p); });
+            Assert.IsTrue(files.Verify(path, Hash(path)));
+            Assert.IsTrue(files.Matches(path, Hash(path)));
+            Assert.AreEqual(2, reads);
+            long revision = 0;
+            files = new HumanVisionRuntimeData.VerifiedFiles(
+                _ => new HumanVisionRuntimeData.FileVersion { ChangeNanos = ++revision }, Hash);
+            Assert.Throws<IOException>(() => files.Verify(path, Hash(path)));
+        }
+
         [Test] public void BakedQualityAllowlistAdmitsHighAndLow()
         {
             Assert.That(Resolve(High, Base, Base, new[] { Low, Base, High }), Is.EqualTo(High));

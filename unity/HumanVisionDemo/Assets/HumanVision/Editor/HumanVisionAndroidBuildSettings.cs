@@ -37,11 +37,19 @@ namespace HumanVision.Editor
             {
                 MinimumApiLevel = (int)PlayerSettings.Android.minSdkVersion,
                 Arm64Only = PlayerSettings.Android.targetArchitectures == AndroidArchitecture.ARM64,
+#if UNITY_2022_1_OR_NEWER
+                Il2Cpp = PlayerSettings.GetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Android) == ScriptingImplementation.IL2CPP,
+#else
                 Il2Cpp = PlayerSettings.GetScriptingBackend(BuildTargetGroup.Android) == ScriptingImplementation.IL2CPP,
+#endif
                 VulkanAvailable = graphicsApis.Contains(GraphicsDeviceType.Vulkan),
                 VulkanFirst = graphicsApis.Length > 0 && graphicsApis[0] == GraphicsDeviceType.Vulkan,
                 AutomaticGraphicsApis = PlayerSettings.GetUseDefaultGraphicsAPIs(BuildTarget.Android),
+#if UNITY_2023_1_OR_NEWER
+                OpenGlesAvailable = graphicsApis.Contains(GraphicsDeviceType.OpenGLES3),
+#else
                 OpenGlesAvailable = graphicsApis.Contains(GraphicsDeviceType.OpenGLES3) || graphicsApis.Contains(GraphicsDeviceType.OpenGLES2),
+#endif
                 HasHumanVisionLibrary = HasAndroidArm64Plugin("libhumanvision.so"),
                 // The production Android build links ncnn statically into libhumanvision.so.
                 // The symbol manifest is emitted only after the ELF/ncnn audit succeeds.

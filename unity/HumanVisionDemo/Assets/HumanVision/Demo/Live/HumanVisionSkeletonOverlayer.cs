@@ -206,7 +206,14 @@ namespace HumanVision
             if (renderLayer < 8 || renderLayer > 30) return ConfigurationError("HumanVision skeleton renderLayer must be an unused user layer (8-30); layer 31 is reserved by the Unity Editor.");
             if (_layerValidated && _ownedLayer == renderLayer) return true;
             // Configuration/lifecycle only. Warmed frames do not enumerate renderers or allocate.
-            foreach (var renderer in FindObjectsOfType<Renderer>(true)) {
+#if UNITY_6000_7_OR_NEWER
+            var renderers = FindObjectsByType<Renderer>(FindObjectsInactive.Include);
+#elif UNITY_2022_2_OR_NEWER
+            var renderers = FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+#else
+            var renderers = FindObjectsOfType<Renderer>(true);
+#endif
+            foreach (var renderer in renderers) {
                 if (renderer.gameObject.layer == renderLayer && !OwnsRenderer(renderer))
                     return ConfigurationError("HumanVision skeleton renderLayer " + renderLayer + " is occupied by '" + renderer.name + "'. Reserve an unused layer and configure renderLayer.");
             }

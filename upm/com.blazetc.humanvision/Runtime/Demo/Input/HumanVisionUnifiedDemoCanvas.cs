@@ -26,7 +26,11 @@ namespace HumanVision.Demo
             var skeleton = new GameObject("Skeleton Objects (image plane)").AddComponent<HumanVisionSkeletonOverlayer>();
             skeleton.transform.SetParent(navigator.transform, false); skeleton.preview = preview;
             skeleton.manager = navigator.GetComponent<HumanVisionCameraManager>();
+#if UNITY_2022_2_OR_NEWER
+            skeleton.foregroundCamera = Camera.main ?? Object.FindAnyObjectByType<Camera>();
+#else
             skeleton.foregroundCamera = Object.FindObjectOfType<Camera>();
+#endif
             skeleton.Bind(navigator.Manager, navigator.Bridge, navigator.ActiveShared ?? navigator.Shared); overlay.ObjectSkeleton = skeleton;
             var navigation = InputPreviewCanvas.Row(InputPreviewCanvas.Panel(safe, "Navigation", new Vector2(0, .88f), Vector2.one));
             foreach (InputKind kind in System.Enum.GetValues(typeof(InputKind))) {

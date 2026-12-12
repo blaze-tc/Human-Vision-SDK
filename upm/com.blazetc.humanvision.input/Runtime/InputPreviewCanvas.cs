@@ -11,7 +11,7 @@ namespace HumanVision.Input
         private static Font Font => HumanVisionUnityCompatibility.DefaultFont;
         public static RectTransform Root(Transform parent, out RawImage preview)
         {
-            if (UnityEngine.Object.FindObjectOfType<Camera>() == null) {
+            if (FindActive<Camera>() == null) {
                 var camera = new GameObject("Preview background", typeof(Camera)).GetComponent<Camera>();
                 camera.transform.SetParent(parent, false); camera.clearFlags = CameraClearFlags.SolidColor; camera.backgroundColor = new Color(.025f, .035f, .05f);
             }
@@ -27,9 +27,17 @@ namespace HumanVision.Input
             image.GetComponent<AspectRatioFitter>().aspectRatio = 16f / 9;
             var safe = new GameObject("Safe Area", typeof(RectTransform), typeof(InputSafeArea));
             safe.transform.SetParent(go.transform, false); Stretch((RectTransform)safe.transform);
-            if (UnityEngine.Object.FindObjectOfType<EventSystem>() == null)
+            if (FindActive<EventSystem>() == null)
                 new GameObject("EventSystem", typeof(EventSystem), typeof(StandaloneInputModule)).transform.SetParent(parent, false);
             return (RectTransform)safe.transform;
+        }
+        private static T FindActive<T>() where T : UnityEngine.Object
+        {
+#if UNITY_2022_2_OR_NEWER
+            return UnityEngine.Object.FindAnyObjectByType<T>();
+#else
+            return UnityEngine.Object.FindObjectOfType<T>();
+#endif
         }
         public static RectTransform Panel(Transform parent, string name, Vector2 min, Vector2 max)
         {

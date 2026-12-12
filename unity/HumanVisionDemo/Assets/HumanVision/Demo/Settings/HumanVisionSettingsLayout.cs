@@ -96,7 +96,14 @@ namespace HumanVision.Demo
             }
             foreach(var input in view.fields) { input.textComponent.fontSize=24; input.textComponent.horizontalOverflow=HorizontalWrapMode.Overflow; }
             foreach(var b in view.buttons) { var label=b.GetComponentInChildren<Text>(); label.resizeTextForBestFit=true; label.resizeTextMinSize=18; label.resizeTextMaxSize=22; }
-            if(!UnityEngine.Object.FindObjectsOfType<EventSystem>().Any(e => e.gameObject.scene == parent.gameObject.scene)) new GameObject("EventSystem",typeof(EventSystem),typeof(StandaloneInputModule)).transform.SetParent(parent,false);
+#if UNITY_6000_7_OR_NEWER
+            var eventSystems = UnityEngine.Object.FindObjectsByType<EventSystem>();
+#elif UNITY_2022_2_OR_NEWER
+            var eventSystems = UnityEngine.Object.FindObjectsByType<EventSystem>(FindObjectsSortMode.None);
+#else
+            var eventSystems = UnityEngine.Object.FindObjectsOfType<EventSystem>();
+#endif
+            if(!eventSystems.Any(e => e.gameObject.scene == parent.gameObject.scene)) new GameObject("EventSystem",typeof(EventSystem),typeof(StandaloneInputModule)).transform.SetParent(parent,false);
             return view;
         }
         private static RectTransform ColumnBlock(Transform parent,string name)

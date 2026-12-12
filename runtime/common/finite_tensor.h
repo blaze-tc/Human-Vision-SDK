@@ -16,11 +16,23 @@ inline bool AllFinite(const float* values, size_t count) noexcept {
     if (!values) return count == 0;
     size_t i = 0;
 #if defined(__aarch64__)
-    const auto exponent = vdupq_n_u32(0x7f800000u);
-    for (; i + 4 <= count; i += 4) {
-        const auto bits = vreinterpretq_u32_f32(vld1q_f32(values + i));
-        if (vmaxvq_u32(vceqq_u32(vandq_u32(bits, exponent), exponent))) return false;
+    // Absolute IEEE-754 bit patterns are ordered as unsigned integers.
+    // Four independent accumulators avoid a horizontal reduction and branch
+    // per vector in dense pose outputs, including on the NPU validation path.
+    const auto magnitude = vdupq_n_u32(0x7fffffffu);
+    auto a = vdupq_n_u32(0), b = a, c = a, d = a;
+    const auto accumulate = [magnitude](uint32x4_t hi, const float* ptr) {
+        return vmaxq_u32(hi, vandq_u32(vreinterpretq_u32_f32(vld1q_f32(ptr)), magnitude));
+    };
+    for (; count - i >= 16; i += 16) {
+        a = accumulate(a, values + i);
+        b = accumulate(b, values + i + 4);
+        c = accumulate(c, values + i + 8);
+        d = accumulate(d, values + i + 12);
     }
+    a = vmaxq_u32(vmaxq_u32(a, b), vmaxq_u32(c, d));
+    for (; count - i >= 4; i += 4) a = accumulate(a, values + i);
+    if (vmaxvq_u32(a) >= 0x7f800000u) return false;
 #elif defined(__SSE2__) || (defined(_M_X64) && !defined(_M_ARM64EC))
     const auto exponent = _mm_set1_epi32(0x7f800000);
     for (; count - i >= 4; i += 4) {

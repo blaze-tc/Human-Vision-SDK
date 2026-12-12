@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
-using System.Security.Cryptography;
 using J = HumanVision.HumanVisionConfigurationJson;
 
 namespace HumanVision
@@ -228,8 +227,7 @@ namespace HumanVision
             if (!File.Exists(path)) throw new InvalidDataException("Neural runtime file is missing: " + relative);
             for (string current = Path.GetFullPath(path); current.Length > Path.GetFullPath(root).Length; current = Path.GetDirectoryName(current))
                 if ((File.Exists(current)||Directory.Exists(current))&&(File.GetAttributes(current)&FileAttributes.ReparsePoint)!=0) throw new InvalidDataException("Neural runtime paths cannot use links/junctions.");
-            using (var stream=File.OpenRead(path)) using(var sha=SHA256.Create())
-                if (BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant()!=hash) throw new InvalidDataException("Neural runtime SHA-256 mismatch: " + relative);
+            if (!HumanVisionRuntimeData.Matches(path, hash)) throw new InvalidDataException("Neural runtime SHA-256 mismatch: " + relative);
         }
     }
 }

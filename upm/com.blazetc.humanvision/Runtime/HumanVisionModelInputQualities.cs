@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using J = HumanVision.HumanVisionConfigurationJson;
 
@@ -166,8 +165,7 @@ namespace HumanVision
                 if (files.ContainsKey(relative)) throw new InvalidDataException("Duplicate runtime index path.");
                 string path = ContainedPath(root, relative);
                 if (!Regex.IsMatch(hash, "^[a-f0-9]{64}$") || !File.Exists(path)) throw new InvalidDataException("Missing runtime file/hash: " + relative);
-                using (var stream = File.OpenRead(path)) using (var sha = SHA256.Create())
-                    if (!string.Equals(BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", ""), hash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Runtime SHA-256 mismatch: " + relative);
+                if (!HumanVisionRuntimeData.Matches(path, hash)) throw new InvalidDataException("Runtime SHA-256 mismatch: " + relative);
                 files.Add(relative, hash);
             }
             return files;

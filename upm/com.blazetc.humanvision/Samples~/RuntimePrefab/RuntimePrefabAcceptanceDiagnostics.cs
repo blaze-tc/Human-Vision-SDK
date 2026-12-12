@@ -306,7 +306,11 @@ namespace HumanVisionAcceptance
                 }
             } catch (Exception) { }
 #endif
+#if UNITY_2022_2_OR_NEWER
+            double fallback = Screen.currentResolution.refreshRateRatio.value;
+#else
             double fallback = Screen.currentResolution.refreshRate;
+#endif
             displayRefreshHz = fallback > 0 ? fallback : -1;
             displayRefreshSource = fallback > 0 ? "unity_current_resolution" : "unavailable";
         }
@@ -577,7 +581,14 @@ namespace HumanVisionAcceptance
         {
             // Match the source identity as well as its borrowed texture. The
             // acceptance assembly uses the SDK's public surface on IL2CPP.
-            foreach (var adapter in UnityEngine.Object.FindObjectsOfType<HumanVisionInputAdapter>())
+#if UNITY_6000_7_OR_NEWER
+            var adapters = UnityEngine.Object.FindObjectsByType<HumanVisionInputAdapter>();
+#elif UNITY_2022_2_OR_NEWER
+            var adapters = UnityEngine.Object.FindObjectsByType<HumanVisionInputAdapter>(FindObjectsSortMode.None);
+#else
+            var adapters = UnityEngine.Object.FindObjectsOfType<HumanVisionInputAdapter>();
+#endif
+            foreach (var adapter in adapters)
                 if (adapter.SourceId == frame.SourceId && adapter.SourceGeneration == frame.Generation && adapter.PreviewTexture == frame.Texture)
                     return adapter.GetComponent<VideoPlayerFrameSource>();
             return null;

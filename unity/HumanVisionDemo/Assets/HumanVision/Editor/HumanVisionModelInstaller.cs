@@ -29,6 +29,12 @@ namespace HumanVision.Editor
             var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath("Packages/com.blazetc.humanvision/package.json");
             string models = package == null || string.IsNullOrEmpty(package.resolvedPath)
                 ? "Assets/HumanVision/RuntimeData" : Path.Combine(package.resolvedPath, "RuntimeData");
+            // UPM ignores folders ending in ~. Native models must reach StreamingAssets
+            // unchanged, without triggering Unity's managed ONNX importer.
+            if (package != null && Directory.Exists(models + "~")) {
+                if (Directory.Exists(models)) throw new BuildFailedException("Ambiguous HumanVision runtime data roots.");
+                models += "~";
+            }
             if (!Directory.Exists(models)) {
                 if (package == null) return;
                 throw new BuildFailedException("HumanVision UPM model directory is missing. Reinstall the complete package.");

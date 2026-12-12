@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
 using J = HumanVision.HumanVisionConfigurationJson;
 
 namespace HumanVision
@@ -63,9 +62,7 @@ namespace HumanVision
                 for(string current=Path.GetFullPath(path);current.Length>fullRoot.Length;current=Path.GetDirectoryName(current))
                     if((File.Exists(current)||Directory.Exists(current)) && (File.GetAttributes(current)&FileAttributes.ReparsePoint)!=0)
                         throw new InvalidDataException("CPU runtime paths cannot use links/junctions.");
-                using(var file=File.OpenRead(path)) using(var sha=SHA256.Create())
-                    if(BitConverter.ToString(sha.ComputeHash(file)).Replace("-","").ToLowerInvariant()!=expected.Value)
-                        throw new InvalidDataException("CPU runtime SHA-256 mismatch: "+expected.Key);
+                if (!HumanVisionRuntimeData.Matches(path, expected.Value)) throw new InvalidDataException("CPU runtime SHA-256 mismatch: "+expected.Key);
             }
             foreach(string pack in ultra ? new[] { UltraPack } : yolo ? new[] { "yolov8n-pose-512x288-ort" } : new[] { "precision-t-26","rtmo-t-416" })
                 if(File.Exists(Path.Combine(fullRoot,"modelpacks",pack,"modelpack.json"))) throw new InvalidDataException("Ambiguous CPU ModelPack manifest.");

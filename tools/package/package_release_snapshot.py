@@ -315,6 +315,30 @@ def add_member(archive, name, payload):
     archive.addfile(info, io.BytesIO(payload))
 
 
+def unity_runtime_payload(files):
+    """Hide native model graphs from Unity importers in the UPM transport only."""
+    prefix = 'package/RuntimeData/'
+    if not any(name.startswith(prefix) for name in files):
+        return files
+    if any(name.startswith('package/RuntimeData~/') for name in files):
+        raise ValueError('Ambiguous HumanVision runtime data roots')
+    result = {}
+    for name, data in files.items():
+        if name == 'package/RuntimeData.meta':
+            continue
+        if name.startswith(prefix):
+            name = 'package/RuntimeData~/' + name[len(prefix):]
+        result[name] = data
+    index = 'package/asset-sha256.json'
+    assets = json.loads(files[index])
+    if any(name.startswith('RuntimeData~/') for name in assets):
+        raise ValueError('Ambiguous runtime data hash entries')
+    remapped = {('RuntimeData~/' + name[len('RuntimeData/'):] if name.startswith('RuntimeData/')
+                 else name): value for name, value in assets.items()}
+    result[index] = (json.dumps(remapped, sort_keys=True, indent=2, ensure_ascii=False) + '\n').encode()
+    return result
+
+
 def write_tgz(path, files):
     with path.open('xb') as raw, gzip.GzipFile(fileobj=raw, mode='wb', filename='', mtime=0, compresslevel=6) as compressed, tarfile.open(fileobj=compressed, mode='w', format=tarfile.PAX_FORMAT) as archive:
         for name, data in sorted(files.items()):
@@ -408,6 +432,8 @@ def build(root, output, authority, authority_path=None):
     for name, version in zip(PACKAGES, (VERSION, INPUT_VERSION)):
         package = root / 'upm' / name
         files = {'package/' + rel: (package / rel).read_bytes() for rel in file_hashes(package)}
+        if name == PACKAGES[0]:
+            files = unity_runtime_payload(files)
         path = output / (name + '-' + version + '.tgz')
         write_tgz(path, files)
         verify_tgz(path, files)

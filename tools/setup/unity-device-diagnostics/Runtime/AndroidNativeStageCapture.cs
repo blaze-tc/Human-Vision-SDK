@@ -12,10 +12,10 @@ namespace HumanVision.TestProject.Diagnostics
     public sealed class AndroidNativeStageCapture : IDisposable
     {
         private readonly Action<string, int> enqueue;
-        private readonly object processLock = new object();
-        private volatile bool stopping;
         private Thread worker;
 #if UNITY_ANDROID && !UNITY_EDITOR
+        private readonly object processLock = new object();
+        private volatile bool stopping;
         private AndroidJavaObject process;
 #endif
         public AndroidNativeStageCapture(Action<string, int> enqueue)
@@ -87,8 +87,8 @@ namespace HumanVision.TestProject.Diagnostics
         /// <summary>先结束 owned logcat 以解除阻塞读；最多等一秒，不无限阻塞 Unity 退出。</summary>
         public void Dispose()
         {
-            stopping = true;
 #if UNITY_ANDROID && !UNITY_EDITOR
+            stopping = true;
             lock (processLock) {
                 try { process?.Call("destroy"); } catch { /* 进程可能已经退出，工作线程记录真实读错误。 */ }
             }
