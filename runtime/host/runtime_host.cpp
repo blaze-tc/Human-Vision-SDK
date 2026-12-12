@@ -89,7 +89,7 @@ bool RuntimeHost::StartPool(std::shared_ptr<const PluginModule> module,const std
     worker_count_=uint32_t(configs.size());active_workers_=0;late_drops_=0;errors_=0;
     last_submitted_frame_=last_submitted_time_=-1;sequence_=0;
     slot_ = std::move(new_slot);
-    { std::lock_guard<std::mutex> result_lock(result_mutex_); has_result_ = false; result_ = {}; diagnostics_={}; error_.clear(); }
+    { std::lock_guard<std::mutex> result_lock(result_mutex_); has_result_ = false; result_ = {}; diagnostics_={}; health_={}; error_.clear(); }
     running_ = true;
     completions_.Start();
     try { for(uint32_t i=0;i<configs.size();++i)workers_[i]=std::thread(&RuntimeHost::Run,this,i); }
@@ -214,6 +214,11 @@ void RuntimeHost::Stop() {
 }
 
 void RuntimeHost::Run(uint32_t index) {
+    {std::lock_guard<std::mutex> lock(result_mutex_);++health_.workers;}
+    struct WorkerExit {
+        std::mutex& mutex;PipelineHealth& value;
+        ~WorkerExit(){std::lock_guard<std::mutex> lock(mutex);--value.workers;}
+    } on_exit{result_mutex_,health_};
     FrameBuffer frame;
     FrameJobMetadata metadata;
     auto* instance=instances_[index];
@@ -258,11 +263,13 @@ void RuntimeHost::Run(uint32_t index) {
                 }
             }else status = module_->api.pipeline->process(instance, &input, &output, &buffer);
         }
-        catch (...) { ++errors_;std::lock_guard<std::mutex> lock(result_mutex_); error_ = "Pipeline processing raised an exception across C ABI"; continue; }
+        catch (...) { ++errors_;std::lock_guard<std::mutex> lock(result_mutex_); health_.attempt=frame.frame_id;health_.code=HV_ERR_INTERNAL;++health_.consecutive;
+            error_ = "Pipeline processing raised an exception across C ABI"; continue; }
         message[sizeof(message)-1] = 0;
         if (status != HV_OK || output.body_count > static_cast<uint32_t>(max_bodies_) || output.hand_count > HV_MAX_PEOPLE * 2) {
             ++errors_;
             std::lock_guard<std::mutex> lock(result_mutex_);
+            health_.attempt=frame.frame_id;health_.code=status==HV_OK?HV_ERR_INTERNAL:status;++health_.consecutive;
             HV0_EVENT("pipeline_failed",hvstage0::Identity(metadata.envelope),status);
             error_ = *message ? message : "Pipeline returned an error or invalid output count"; continue;
         }
@@ -278,6 +285,7 @@ void RuntimeHost::Run(uint32_t index) {
                 HV0_EVENT("late_completion",hvstage0::Identity(metadata.envelope));++late_drops_;continue;
             }
             next.sequence=++sequence_;
+            health_.attempt=health_.success=frame.frame_id;health_.code=HV_OK;health_.consecutive=0;
             result_ = next;
             result_envelope_ = metadata.envelope;
             diagnostics_ = diagnostics;

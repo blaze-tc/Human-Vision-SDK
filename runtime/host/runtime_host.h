@@ -47,6 +47,13 @@ public:
     bool CopyLatest(HV_ObservationFrameV1&, FrameEnvelope&) const;
     int64_t DroppedFrames() const;
     uint64_t ErrorCount() const noexcept { return errors_.load(std::memory_order_relaxed); }
+    struct PipelineHealth {
+        int64_t attempt=0,success=0;
+        uint64_t consecutive=0;
+        int code=HV_OK;
+        uint32_t workers=0;
+    };
+    PipelineHealth Health() const {std::lock_guard<std::mutex> lock(result_mutex_);return health_;}
     std::string LastError() const;
     PipelineDiagnostics Diagnostics() const;
     void Stop();
@@ -75,6 +82,7 @@ private:
     HV_ObservationFrameV1 result_{};
     FrameEnvelope result_envelope_;
     PipelineDiagnostics diagnostics_{};
+    PipelineHealth health_{};
     std::string error_;
     std::atomic<uint32_t> active_workers_{0},worker_count_{0};
     std::atomic<int64_t> late_drops_{0};

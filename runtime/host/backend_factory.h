@@ -3,6 +3,7 @@
 #include "humanvision_plugin_v2.h"
 #include "humanvision_plugin_v3.h"
 #include "common/backend_diagnostics.h"
+#include <atomic>
 namespace humanvision::runtime {
 // The owner keeps dynamic query metadata and callback code loaded. Static queries
 // may omit it. Leases retain this module after factory destruction.
@@ -22,6 +23,7 @@ struct GpuV3SelectionState {std::mutex mutex;std::map<std::string,unsigned> acti
 class BackendFactory {
 public:
  explicit BackendFactory(std::vector<std::shared_ptr<const PluginModule>> candidates,bool allow_fallback=true):candidates_(std::move(candidates)),allow_fallback_(allow_fallback){}
+ bool RequiresRebuild() const noexcept {return rebuild_->load(std::memory_order_acquire);}
  HV_HostServicesV1 Services();
  HV_HostServicesV2 ServicesV2();
  HV_HostServicesV3 ServicesV3();
@@ -45,6 +47,7 @@ private:
  std::map<std::string,std::shared_ptr<const GpuPluginModuleV3>> gpu_modules_v3_;
  std::vector<std::shared_ptr<const PluginModule>> candidates_;
  bool allow_fallback_=true;
+ std::shared_ptr<std::atomic<bool>> rebuild_=std::make_shared<std::atomic<bool>>(false);
  mutable std::mutex diagnostics_mutex_;
  std::vector<std::shared_ptr<BackendDiagnostic>> diagnostics_;
  std::shared_ptr<GpuV3SelectionState> gpu_v3_selection_=std::make_shared<GpuV3SelectionState>();

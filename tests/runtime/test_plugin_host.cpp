@@ -106,6 +106,30 @@ TEST(PluginRegistry, RejectsInvalidAndDuplicateWithoutReplacingGoodEntry) {
     EXPECT_FALSE(registry.Find("missing",0,error));
 }
 
+HV_Result HV_CALL RecoverAfterFailure(void*,const HV_PipelineInputV1* input,HV_PipelineOutputV1* result,HV_ErrorBufferV1*) {
+    if(input->frame.frame_id==2||input->frame.frame_id==3)return HV_ERR_INTERNAL;
+    result->body_count=0;result->hand_count=0;return HV_OK;
+}
+TEST(RuntimeHost, DecodeHealthyInferenceStopped) {
+    PluginRegistry registry;std::string error;ASSERT_TRUE(registry.Register(Query,error));
+    auto module=std::make_shared<PluginModule>();module->api=registry.Find("fixture.pose",HV_CAP_BODY_POSE,error)->api;
+    const HV_PipelineApiV1 failing{sizeof(failing),HV_PLUGIN_API_V1,Create,Destroy,RecoverAfterFailure};
+    module->api.pipeline=&failing;
+    HV_PipelineConfigV1 config{sizeof(config),HV_PLUGIN_API_V1,1,0,"{}",".","{}"};
+    HV_HostServicesV1 services{sizeof(services),HV_PLUGIN_API_V1};
+    RuntimeHost host;ASSERT_TRUE(host.Start(module,config,services,error))<<error;
+    std::array<uint8_t,12> pixels{};
+    for(int n=1;n<=4;++n){
+        HV_VideoFrame frame{sizeof(frame),2,2,6,HV_PIXEL_RGB24,n,n*1000,pixels.data(),int32_t(pixels.size())};
+        ASSERT_TRUE(host.Submit(frame,error));
+        for(int retry=0;retry<1000&&host.Health().attempt!=n;++retry)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto health=host.Health();
+        ASSERT_EQ(health.attempt,n);EXPECT_EQ(health.consecutive,n==4?0:n-1);
+        EXPECT_EQ(health.success,n==4?4:1);EXPECT_EQ(health.code,n==2||n==3?HV_ERR_INTERNAL:HV_OK);
+        EXPECT_EQ(health.workers,1);
+    }
+    EXPECT_EQ(host.ErrorCount(),2u);
+}
 TEST(RuntimeHost, NativeErrorCounterCountsFailuresOnceWithoutConsumerPolling) {
     PluginRegistry registry;std::string error;
     ASSERT_TRUE(registry.Register(Query,error));

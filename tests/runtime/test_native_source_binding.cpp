@@ -22,6 +22,30 @@ struct PreviewMember {using type=PreviewMailbox NativeSourceBinding::*;friend ty
 template struct SourceMemberAccess<PreviewMember,&NativeSourceBinding::preview_>;
 struct PublishMember {using type=void(NativeSourceBinding::*)(const HV_InputFrameInfo&,uint64_t);friend type SourceMember(PublishMember);};
 template struct SourceMemberAccess<PublishMember,&NativeSourceBinding::PublishCpuPreview>;
+TEST(NativeSourceBinding, LiveOnlyDoesNotAllocateCpuMailbox) {
+    EXPECT_FALSE(NeedsCpuPreview(true,true,true));
+    EXPECT_TRUE(NeedsCpuPreview(true,false,true));
+    EXPECT_TRUE(NeedsCpuPreview(false,true,true));
+    EXPECT_FALSE(NeedsCpuPreview(false,false,false));
+    PreviewMailbox mailbox;uint64_t request=0,other=0;
+    ASSERT_EQ(mailbox.RequestSnapshot(&request),HV_CONTROL_OK);
+    EXPECT_EQ(mailbox.PendingSnapshot(),request);
+    EXPECT_EQ(mailbox.RequestSnapshot(&other),HV_CONTROL_BUSY);
+    EXPECT_EQ(mailbox.ConfigureCandidate(32),PreviewMailbox::ConfigureResult::Ready);
+    EXPECT_EQ(mailbox.PendingSnapshot(),request);
+    EXPECT_EQ(mailbox.CancelSnapshot(request),HV_CONTROL_OK);
+    EXPECT_EQ(mailbox.PendingSnapshot(),0u);
+}
+TEST(NativeSourceBinding, VisibleCropDrivesContract) {
+    HV_InputNativeFrameV1 f{};f.crop_right=3840;f.crop_bottom=2160;
+    for(auto width:{640u,960u}){
+        f.frame.width=width;f.frame.height=width*9/16;
+        f.rotation_degrees=0;EXPECT_TRUE(MatchesWideAnalysis(f));
+        f.rotation_degrees=90;EXPECT_FALSE(MatchesWideAnalysis(f));
+        f.rotation_degrees=180;f.crop_bottom=2161;EXPECT_FALSE(MatchesWideAnalysis(f));
+        f.crop_bottom=2160;f.frame.height=width*3/5;EXPECT_FALSE(MatchesWideAnalysis(f));
+    }
+}
 struct CpuPreview {
     NativeSourceBinding source;
     HV_InputFrameInfo input{sizeof(input),1};
@@ -103,6 +127,10 @@ struct SourceOnlyProgress {
         out->live_available=out->live_enabled=1;return HV_INPUT_OK;
     }
 };
+struct AndroidMember {using type=bool NativeSourceBinding::*;friend type SourceMember(AndroidMember);};
+template struct SourceMemberAccess<AndroidMember,&NativeSourceBinding::android_native_>;
+struct LiveApiMember {using type=bool NativeSourceBinding::*;friend type SourceMember(LiveApiMember);};
+template struct SourceMemberAccess<LiveApiMember,&NativeSourceBinding::has_live_api_>;
 struct SlowCapture {
     NativeSourceBinding source;
     std::atomic<uint64_t> requests{0},copies{0},generation{2};
@@ -150,6 +178,30 @@ struct SlowCapture {
     }
 };
 }
+TEST(NativeSourceBinding, LiveWorkerWakesForFirstSnapshotAndStopsAfterCancellation) {
+    SlowCapture capture(true);
+    auto& source=capture.source;
+    source.*SourceMember(AndroidMember{})=true;
+    source.*SourceMember(LiveApiMember{})=true;
+    capture.Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(45));
+    ASSERT_EQ(capture.requests.load(),0u);
+    const auto start=std::chrono::steady_clock::now();
+    uint64_t request=0,second=0;
+    ASSERT_EQ(source.RequestSnapshot(&request),HV_CONTROL_OK);
+    EXPECT_EQ(source.RequestSnapshot(&second),HV_CONTROL_BUSY);
+    const auto deadline=start+std::chrono::seconds(3);
+    HV_RuntimePreviewV1 result{};uint64_t actual=0;
+    while(!capture.Mailbox().SnapshotCandidate(actual,result)&&std::chrono::steady_clock::now()<deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_EQ(actual,request);ASSERT_EQ(result.frame_id,101u);
+    EXPECT_EQ(result.generation,2u);EXPECT_EQ(capture.copies.load(),1u);
+    ASSERT_EQ(source.CancelSnapshot(request),HV_CONTROL_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(45));
+    EXPECT_EQ(capture.requests.load(),1u);
+    EXPECT_EQ(capture.Mailbox().PendingSnapshot(),0u);
+    source.StopIngestion();
+}
 TEST(NativeSourceBinding, ClockPairHasExplicitOffsetAndUncertainty) {
     HV_InputClockInfo c{sizeof(c),1,42,10000,0,1000000,HV_INPUT_CLOCK_NATIVE_MONOTONIC,0};
     InputClockMapping map;ASSERT_TRUE(BuildInputClockMapping(c,20000,20020,map));
@@ -158,6 +210,12 @@ TEST(NativeSourceBinding, ClockPairHasExplicitOffsetAndUncertainty) {
     int64_t output=0;ASSERT_TRUE(map.Map(f,10100,output));EXPECT_EQ(output,20110);
     f.clock_id=43;EXPECT_FALSE(map.Map(f,10100,output));
     EXPECT_FALSE(BuildInputClockMapping(c,20020,20000,map));
+}
+TEST(NativeSourceBinding, WindowsInputWithoutDecoderApiUsesTheRuntimeIdentity) {
+    SourceOnlyProgress fixture;HV_RuntimeSourceProgressV1 progress{sizeof(progress),1};
+    (fixture.source.*SourceMember(ApiMember{})).source_progress=
+        [](HV_InputHandle,HV_InputSourceProgressV1*){return int(HV_INPUT_INVALID);};
+    EXPECT_EQ(fixture.source.SourceProgress(&progress),HV_CONTROL_UNSUPPORTED);
 }
 TEST(NativeSourceBinding, SourceOnlyProgressExistsWithoutAnAnalysisClaimOrResult) {
     SourceOnlyProgress fixture;HV_RuntimeSourceProgressV1 progress{sizeof(progress),1};

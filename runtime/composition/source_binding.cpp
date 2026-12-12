@@ -141,6 +141,10 @@ bool NativeSourceBinding::Open(const OwnedSourceConfig& config,bool gpu_route,ui
         config.timeout_ms,config.reconnect_delay_ms,config.transport_tcp};
 #if defined(__ANDROID__)
     android_native_=true;
+    if(!config.transport_tcp){error="Android hardware RTSP requires RTSP over TCP";return false;}
+    if(config.requires_wide_analysis&&(!config.width||uint64_t(config.width)*9!=uint64_t(config.height)*16)){
+        error="Expected 16:9 analysis before padding, requested "+std::to_string(config.width)+"x"+std::to_string(config.height);return false;
+    }
     if(config_.hardware_avc_codec.empty()||!api_.open_native||!api_.wait||!api_.copy_native||!api_.release_native) {
         error="Independent Android input requires a selected hardware AVC codec and native output API";return false;
     }
@@ -178,10 +182,10 @@ bool NativeSourceBinding::Open(const OwnedSourceConfig& config,bool gpu_route,ui
     }
     if(gpu_route&&!gpu_source_){error="Native GPU consumer adapter is unavailable";return false;}
     pixels_.resize(size_t(config.width)*config.height*4);
-    // Native HD capture reveals its actual visible size on first completion.
-    // Configure once before the workers; larger formats reconfigure on their
-    // preview owner only, never on the Unity consumer.
-    if((config_.flags&HV_NATIVE_SOURCE_LIVE_PREVIEW)&&(android_native_||config.width)) {
+    // GPU live needs CPU storage only once a snapshot is requested.
+    HV_InputLiveApiV1 live_api{sizeof(live_api),1};
+    has_live_api_=android_native_&&api_.query_live&&api_.query_live(&live_api)==HV_INPUT_OK&&live_api.Attach;
+    if(NeedsCpuPreview(android_native_,has_live_api_,config_.flags&HV_NATIVE_SOURCE_LIVE_PREVIEW)&&(android_native_||config.width)) {
         const auto configured=android_native_?preview_.ConfigureCandidate(PreviewMailbox::kCandidateMaximumBytes):
             preview_.ConfigureDetailed(static_cast<uint32_t>(pixels_.size()));
         if(configured!=PreviewMailbox::ConfigureResult::Ready)
@@ -215,6 +219,7 @@ NativeSourceProgress NativeSourceBinding::Progress() const noexcept {
         source_width_.load(),source_height_.load(),analysis_width_.load(),analysis_height_.load()};
 }
 uint32_t NativeSourceBinding::State() const noexcept {
+    if(ingestion_failed_.load())return HV_INPUT_FAILED;
     if(const auto* gpu=dynamic_cast<const NativeInputGpuSource*>(gpu_source_.get()))
         if(gpu->ErrorCount())return HV_INPUT_FAILED;
     uint32_t state=HV_INPUT_STOPPED;if(handle_&&api_.state)api_.state(handle_,&state);return state;
@@ -222,6 +227,7 @@ uint32_t NativeSourceBinding::State() const noexcept {
 void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
     uint64_t after=0;
     while(running_.load(std::memory_order_acquire)) {
+        if(session->RequiresRebuild()){SetError("Inference output release failed. Retire and reopen the same profile.");break;}
         HV_InputFrameInfo info{sizeof(info),1};
         HV_InputNativeFrameV1 native{};native.size=sizeof(native);native.version=1;
         const int acquired=android_native_?api_.wait(handle_,after,50,&native):api_.poll(handle_,after,&info);
@@ -236,7 +242,8 @@ void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
         if(android_native_)info=native.frame;
         HV0_EVENT("analysis_acquired",hvstage0::Image(info.generation,info.sequence),info.width,info.height);
         const bool original=!android_native_&&!config_.width&&!config_.height;
-        const bool layout=info.size>=sizeof(info)&&info.version==1&&info.width&&info.height&&
+        const bool aspect_ok=!android_native_||!config_.requires_wide_analysis||MatchesWideAnalysis(native);
+        const bool layout=aspect_ok&&info.size>=sizeof(info)&&info.version==1&&info.width&&info.height&&
             info.width<=4096&&info.height<=4096&&
             (original||(info.width<=config_.width&&info.height<=config_.height))&&
             info.stride_bytes>=uint64_t(info.width)*4&&info.rgba_bytes<=4096u*4096u*4u&&
@@ -265,6 +272,12 @@ void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
             FailPreview("Original-size CPU input allocation failed");break;
         }
         after=info.sequence;
+        if(!aspect_ok){
+            SetError("Analysis rejected. Expected 16:9 visible crop after rotation, got "+
+                std::to_string(native.crop_right-native.crop_left)+"x"+std::to_string(native.crop_bottom-native.crop_top)+
+                " rotation="+std::to_string(native.rotation_degrees)+" analysis="+std::to_string(info.width)+"x"+std::to_string(info.height));
+            break;
+        }
         if(copied==HV_INPUT_NO_FRAME){HV0_EVENT("copy_stale",hvstage0::Image(info.generation,info.sequence));continue;}
         if(!layout||copied!=HV_INPUT_OK){
             HV0_EVENT("copy_failed",hvstage0::Image(info.generation,info.sequence),copied);
@@ -307,9 +320,11 @@ void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
             if(!android_native_)PublishCpuPreview(info,epoch);
         }else {HV0_EVENT("input_rejected",hvstage0::Identity(envelope));SetError(error);}
     }
+    if(running_.load())ingestion_failed_.store(true);
 }
 void NativeSourceBinding::StopIngestion() {
-    running_.store(false,std::memory_order_release);wake_.notify_all();
+    {std::lock_guard<std::mutex> lock(wait_mutex_);running_.store(false,std::memory_order_release);}
+    wake_.notify_all();
     if(worker_.joinable())worker_.join();
     if(preview_worker_.joinable())preview_worker_.join();
     runtime_.store(nullptr,std::memory_order_release);
@@ -360,18 +375,23 @@ int NativeSourceBinding::RequestSnapshot(uint64_t* request) {
     // cannot establish an original-color snapshot contract.
     if(!android_native_||!api_.request_capture||!api_.copy_capture||preview_failed_)return HV_CONTROL_UNSUPPORTED;
     const auto result=preview_.RequestSnapshot(request);
-    if(result==0)wake_.notify_all();
+    if(result==0){std::lock_guard<std::mutex> lock(wait_mutex_);wake_.notify_all();}
     return result;
 }
 int NativeSourceBinding::CopySnapshot(uint64_t request,void* data,uint32_t capacity,HV_RuntimePreviewV1* info) {
     return preview_.CopySnapshot(request,data,capacity,info);
 }
-int NativeSourceBinding::CancelSnapshot(uint64_t request) {return preview_.CancelSnapshot(request);}
+int NativeSourceBinding::CancelSnapshot(uint64_t request) {
+    const int result=preview_.CancelSnapshot(request);
+    std::lock_guard<std::mutex> lock(wait_mutex_);wake_.notify_all();return result;
+}
 int NativeSourceBinding::SourceProgress(HV_RuntimeSourceProgressV1* out) const {
     if(!out||out->struct_size<sizeof(*out)||out->api_version!=1)return HV_ERR_INVALID_ARGUMENT;
     if(!handle_||!api_.source_progress)return HV_CONTROL_UNSUPPORTED;
     HV_InputSourceProgressV1 source{sizeof(source),1};
     const auto result=api_.source_progress(handle_,&source);
+    // Windows Input exports a stub for Android-only decoder progress.
+    if(!android_native_&&result==HV_INPUT_INVALID)return HV_CONTROL_UNSUPPORTED;
     if(result!=HV_INPUT_OK)return result==HV_INPUT_BUSY?HV_CONTROL_BUSY:HV_CONTROL_NO_DATA;
     if(source.size<sizeof(source)||source.version!=1)return HV_ERR_INVALID_ARGUMENT;
     // This identity is also used by both native CPU/GPU analysis envelopes.
@@ -379,7 +399,7 @@ int NativeSourceBinding::SourceProgress(HV_RuntimeSourceProgressV1* out) const {
     *out={sizeof(*out),1,config_.source_id,source.generation,epoch_,
         source.decoded_frames,source.acquired_frames,source.live_published_frames,
         source.analysis_published_frames,source.analysis_claimed_frames,source.live_dropped_frames,
-        Now(),source.state,source.source_width,source.source_height,source.live_width,source.live_height,
+        Now(),ingestion_failed_.load()?uint32_t(HV_INPUT_FAILED):source.state,source.source_width,source.source_height,source.live_width,source.live_height,
         source.live_enabled,source.live_available,0};
     return HV_CONTROL_OK;
 }
@@ -437,6 +457,7 @@ void NativeSourceBinding::PreviewLoop(uint64_t epoch) noexcept {
     catch(...) {FailPreview("optional preview owner failed; analysis remains active");}
 }
 void NativeSourceBinding::PreviewLoopCore(uint64_t epoch) {
+    const bool cpu_preview=NeedsCpuPreview(android_native_,has_live_api_,config_.flags&HV_NATIVE_SOURCE_LIVE_PREVIEW);
     uint64_t native_request=0,capture_snapshot=0;int64_t requested_us=0,next_live_us=0,last_live_us=0;
     PreviewMailbox::CopyTicket ticket;
     struct CpuReservationRetirement {
@@ -449,6 +470,11 @@ void NativeSourceBinding::PreviewLoopCore(uint64_t epoch) {
         if(ticket.token){preview_.FinishCopy(ticket,HV_RuntimePreviewV1{},true,0,false);ticket={};}
     };
     while(running_.load(std::memory_order_acquire)) {
+        if(!cpu_preview&&!native_request) {
+            std::unique_lock<std::mutex> lock(wait_mutex_);
+            wake_.wait(lock,[this]{return !running_.load()||preview_.PendingSnapshot()!=0;});
+            if(!running_.load())break;
+        }
         const auto now=Now();auto* session=runtime_.load(std::memory_order_acquire);
         preview_.ExpireSnapshot();
         if(session)CheckSnapshot(*session);
@@ -490,7 +516,7 @@ void NativeSourceBinding::PreviewLoopCore(uint64_t epoch) {
             uint64_t candidate_request=0;HV_RuntimePreviewV1 candidate{};
             const auto snapshot=preview_.PendingSnapshot();
             const bool exact=snapshot&&!preview_.SnapshotCandidate(candidate_request,candidate);
-            bool live=(config_.flags&HV_NATIVE_SOURCE_LIVE_PREVIEW)&&!live_attached_&&!(android_native_&&api_.query_live)&&preview_.CanAttemptLive()&&now>=next_live_us;
+            bool live=cpu_preview&&!live_attached_&&preview_.CanAttemptLive()&&now>=next_live_us;
             // A normal asynchronous frame gap is not pressure. If more than
             // three admitted frames are outstanding, reduce optional previews
             // to one per second; the capture still attaches only after the
@@ -518,10 +544,11 @@ void NativeSourceBinding::PreviewLoopCore(uint64_t epoch) {
     retire_cpu_reservation();
 }
 void NativeSourceBinding::Close() {
-    if(handle_){api_.close(handle_);for(;;){const auto released=api_.release(handle_);
+    if(handle_){api_.close(handle_);unsigned backoff=1;for(;;){const auto released=api_.release(handle_);
         if(released==HV_INPUT_OK){handle_=nullptr;break;}
         if(released!=HV_INPUT_BUSY)SetError("Native Input retirement failed; resources remain owned until process restart");
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
+        std::this_thread::sleep_for(std::chrono::milliseconds(backoff));
+        backoff=std::min(backoff*2,100u);}}
     gpu_source_.reset();
     library_.reset(); // Retained live consumers keep their own module reference.
 }

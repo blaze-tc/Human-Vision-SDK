@@ -100,6 +100,7 @@ bool RuntimeController::Start(std::string& error) {
     }
     std::unique_ptr<NativeSourceBinding> source;
     if(source_config.kind) {
+        source_config.requires_wide_analysis=detail::RequiresWideAnalysis(config.profile);
         source=std::make_unique<NativeSourceBinding>();
         if(!source->Open(source_config,detail::IsAndroidGpuProfile(config.profile),epoch,error))return false;
     }
@@ -253,6 +254,7 @@ void RuntimeController::FillStatsLocked(HV_RuntimeStatsV3* out) {
     out->struct_size=sizeof(*out);out->api_version=3;
     out->state=VisibleState();out->config_epoch=epoch_;out->runtime_errors=runtime_errors_+(session_?session_->ErrorCount():0);out->journal_overruns=journal_overruns_;
     out->capability_level=session_?(source_?HV_CAPABILITY_INDEPENDENT_PIPELINE:HV_CAPABILITY_ASYNC_PROCESSING):0;
+    if(session_&&session_->RequiresRebuild()&&out->state==HV_CONTROL_RUNNING)out->state=HV_CONTROL_ERROR;
     if(source_){const auto s=source_->Progress();out->source_id=source_->Config().source_id;
         out->generation=s.generation;out->frame_id=s.frame_id;out->native_input_frames=s.frames;
         out->input_errors=s.errors;out->clock_offset_us=s.clock.offset_us;out->clock_uncertainty_us=s.clock.uncertainty_us;

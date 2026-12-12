@@ -11,14 +11,25 @@ struct Lease {
  void* instance=nullptr;
  std::string failures;
  std::shared_ptr<BackendDiagnostic> diagnostic;
+ std::shared_ptr<std::atomic<bool>> rebuild;
  ~Lease(){if(instance)try{module->api.backend->destroy(instance);}catch(...){}}
 };
 HV_Result HV_CALL Run(void* p,const HV_TensorViewV1* in,uint32_t n,HV_TensorViewV1* out,uint32_t capacity,uint32_t* count,HV_ErrorBufferV1* error){
  if(!p)return HV_ERR_INVALID_ARGUMENT;
  auto& lease=*static_cast<Lease*>(p);
+ if(lease.rebuild->load(std::memory_order_acquire)){
+  if(count)*count=0;
+  Error(error,"Inference session requires safe retirement and reconstruction");
+  return HV_ERR_INTERNAL;
+ }
  try{
   auto started=std::chrono::steady_clock::now();
   auto result=lease.module->api.backend->run(lease.instance,in,n,out,capacity,count,error);
+  if(result!=HV_OK){
+   BackendStageSample failure{};
+   if(CopyBackendSample(lease.instance,failure)&&failure.rebuild_required)
+    lease.rebuild->store(true,std::memory_order_release);
+  }
   if(lease.diagnostic){HV_BackendSessionInfoV1 info{};info.struct_size=sizeof(info);info.api_version=HV_PLUGIN_API_V1;
    if(lease.module->api.backend->session_info(lease.instance,&info)==HV_OK){std::lock_guard<std::mutex> lock(lease.diagnostic->mutex);lease.diagnostic->info=info;lease.diagnostic->inference_ms=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-started).count();lease.diagnostic->stages_available=CopyBackendSample(lease.instance,lease.diagnostic->stages);}}
   return result;
@@ -46,7 +57,7 @@ HV_Result HV_CALL BackendFactory::Create(void* context,const HV_BackendConfigV1*
   auto& factory=*static_cast<BackendFactory*>(context);std::string failures;
   for(const auto& module:factory.candidates_){
    if(!module||module->api.type!=HV_PLUGIN_BACKEND)continue;
-   auto lease=std::make_unique<Lease>();lease->module=module;
+   auto lease=std::make_unique<Lease>();lease->module=module;lease->rebuild=factory.rebuild_;
    char text[512]{};HV_ErrorBufferV1 buffer{sizeof(buffer),HV_PLUGIN_API_V1,text,sizeof(text)};
    HV_Result result=HV_ERR_INTERNAL;
    HV_BackendConfigV1 selected=*config;

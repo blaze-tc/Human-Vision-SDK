@@ -453,6 +453,9 @@ TEST_F(RknnBackend, DisabledHostNeverPretendsToSupportHardware) {
 }
 TEST_F(RknnBackend, ReleaseFailureStopsFurtherRunsAndDestroyDoesNotDoubleRelease) {
     ASSERT_EQ(Create(),HV_OK);loader.state.fail="release";EXPECT_NE(Run(),HV_OK);const auto runs=loader.state.runs;
+    humanvision::runtime::BackendStageSample status{};
+    ASSERT_TRUE(humanvision::runtime::CopyBackendSample(session,status));
+    EXPECT_TRUE(status.rebuild_required);
     loader.state.fail.clear();EXPECT_NE(Run(),HV_OK);EXPECT_EQ(loader.state.runs,runs);
     plugin.backend->destroy(session);session=nullptr;
     const auto& e=loader.state.events;EXPECT_EQ(std::count(e.begin(),e.end(),"release"),1);

@@ -46,6 +46,7 @@ public:
  void SetCaptureProvenance(uint32_t provenance) noexcept { capture_provenance_.store(provenance,std::memory_order_relaxed); }
  void RecordGpuCaptureAttempt() noexcept { gpu_capture_requested_.fetch_add(1,std::memory_order_relaxed); }
  void RecordGpuNoSlotDrop() noexcept { gpu_no_slot_drops_.fetch_add(1,std::memory_order_relaxed); }
+ bool RequiresRebuild() const noexcept {return factory_&&factory_->RequiresRebuild();}
  std::string LastError() const;
  // Additive platform APIs report through the same runtime error channel.
  void ReportError(const char* error) {std::lock_guard<std::mutex> lock(mutex_);error_=error;++runtime_errors_;}

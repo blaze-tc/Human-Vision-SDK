@@ -139,6 +139,7 @@ bool RuntimeSession::Submit(const HV_VideoFrame& frame,const FrameEnvelope& prod
  return SubmitOwned(staging_,producer,version,error);
 }
 bool RuntimeSession::SubmitOwned(FrameBuffer& owned,const FrameEnvelope& producer,uint64_t version,std::string& error){
+ if(RequiresRebuild()){error="Inference session requires safe retirement and reconstruction";return false;}
  const auto frame=owned.View();
  if(profile_&&profile_->gpu_route){error="GPU profile accepts only Android Vulkan render events";return false;}
  if(!profile_||closing_){error="Runtime Session is not accepting frames";return false;}
@@ -398,6 +399,11 @@ std::string RuntimeSession::Diagnostics()const{
  if(pipeline_id=="pipeline.topdown")out<<"\nDetector inference ms="<<pipeline.detector_inference_ms
   <<"\nDetector executions="<<pipeline.detector_execution_count<<"\nDetector FPS="<<pipeline.detector_fps
   <<"\nPose inference total ms="<<pipeline.pose_inference_total_ms<<"\nPose person count="<<pipeline.pose_person_count;
+ const auto health=body_.Health();
+ out<<"\nBody pipeline workers="<<health.workers<<" attempted_frame="<<health.attempt
+    <<" last_success="<<health.success<<" consecutive_failures="<<health.consecutive
+    <<" code="<<health.code<<" rebuild_required="<<RequiresRebuild();
+ if(health.consecutive)out<<" reason="<<body_.LastError();
  const auto providers=factory_->Diagnostics();if(!providers.empty())out<<"\nBackend sessions="<<providers;
  if(!profile_->fallback_reason.empty())out<<"\nBackend selection notes="<<profile_->fallback_reason;
  return out.str();

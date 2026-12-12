@@ -21,7 +21,17 @@ struct OwnedSourceConfig {
     uint32_t transport_tcp=1,rotation_degrees=0,mirror_x=0;
     uint64_t source_id=0;
     std::string library,url,hardware_avc_codec;
+    bool requires_wide_analysis=false;
 };
+inline bool NeedsCpuPreview(bool android,bool live_api,bool enabled) noexcept {
+    return enabled&&(!android||!live_api);
+}
+inline bool MatchesWideAnalysis(const HV_InputNativeFrameV1& frame) noexcept {
+    int64_t width=int64_t(frame.crop_right)-frame.crop_left,height=int64_t(frame.crop_bottom)-frame.crop_top;
+    if(frame.rotation_degrees==90||frame.rotation_degrees==270)std::swap(width,height);
+    return frame.rotation_degrees%90==0&&frame.rotation_degrees<360&&width>0&&height>0&&width*9==height*16&&
+        frame.frame.width&&frame.frame.height&&uint64_t(frame.frame.width)*9==uint64_t(frame.frame.height)*16;
+}
 bool CopySourceConfig(const HV_RuntimeSourceV1&,OwnedSourceConfig&,std::string&);
 struct InputClockMapping {
     uint64_t clock_id=0;
@@ -103,7 +113,8 @@ private:
     InputClockMapping mapping_;
     std::unique_ptr<GpuConsumerSource> gpu_source_;
     std::atomic<RuntimeSession*> runtime_{nullptr}; // session retires before source
-    bool android_native_=false;
+    bool android_native_=false,has_live_api_=false;
+    std::atomic<bool> ingestion_failed_{false};
     std::atomic<bool> running_{false};
     std::thread worker_;
     std::thread preview_worker_;

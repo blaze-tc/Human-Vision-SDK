@@ -93,6 +93,7 @@ struct Session {
     bool borrowed=false,poisoned=false;
     void Publish() noexcept {
         BackendStageSample value;
+        value.rebuild_required=poisoned;
         std::memcpy(value.runtime_version,diagnostic.runtime_version,sizeof(value.runtime_version));
         std::memcpy(value.driver_version,diagnostic.driver_version,sizeof(value.driver_version));
         value.core_mask=diagnostic.core_mask;value.initialize_ms=float(diagnostic.init_ms);

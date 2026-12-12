@@ -8,6 +8,7 @@ namespace humanvision::runtime {
 // Optional internal telemetry, deliberately outside the frozen plugin ABI.
 // A backend publishes value snapshots; the host never references vendor code.
 struct BackendStageSample {
+    bool rebuild_required = false;
     char runtime_version[256]{};
     char driver_version[256]{};
     uint32_t core_mask = 0;
