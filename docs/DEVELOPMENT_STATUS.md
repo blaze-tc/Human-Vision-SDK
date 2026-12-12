@@ -1,3 +1,40 @@
+## 2026-12-12 阶段 3 · 中档和高档的整帧复制、遮罩与送模
+
+按整屏顿挫分析中的执行顺序从 `6588d7b` 开始。分支 `codex/rk3588-sdk-p3` 仅本地验证，公开 API、C ABI、模型档位、分析分辨率、预览和拍照分辨率不变。仓库内的预编译插件未替换。使用这些改动需要配套构建 SDK 和 Input。
+
+- T51 `896b22f`。Android Vulkan 回读在锁内固定槽和映射，锁外复制，归还前再检查租约、代次、序号和停止状态。并发释放立即注销租约，槽位复用和排空等待最后一个读者，保留生产者完成信号和非一致内存失效操作。原先暂停 640×360 复制会挡住几何查询。新增测试覆盖两档、并发释放、失效和错误返回。
+- T53 `bf513b7`。公开借用帧在返回前复制，复制期间释放查询所需的锁。内部独占帧随元数据一起交换，写完复核来源和分区。只允许替换待处理帧。Windows CPU 预览和手部共享路径仍保留必要复制。原生采集分配失败也归还租约。
+- T55 `239430c`。无区直接跳过遮罩，有区按修订、尺寸、矩形缓存空隙，只清除空隙的颜色通道。模型有效区域精确匹配时按步长打包 RGB，中档 640×360 上下各填 12 行，高档 960×540 各填 18 行，填充值 114。其他缩放沿用原插值。
+- T56 `1834d60`、`00a8f20`。按查询生成诊断文本。跨插件的可写输出仍在后端与解码器分别完整校验。先测到 Windows 后处理耗时上升，随后增加 SSE2 批量检查，保持 ARM64 NEON 与标量回退。非有限值、截断、形状错误均须拒收，覆盖非对齐切片与尾部。
+
+以下为本机复测命令，依赖项目 .codex 内保留的阶段 0 依赖、阶段 2 基线库、阶段 3 用例、Unity 2021.3.45f1 和本地 RTSP 服务。脚本逐项运行，复测会更新当前阶段的日志。
+
+```powershell
+Set-Location -LiteralPath 'E:/Project/Human Vision SDK/.codex/rk3588-stage3/recipes'
+pwsh -NoProfile -File ./fixtures.ps1
+pwsh -NoProfile -File ./input.ps1
+pwsh -NoProfile -File ./windows.ps1
+pwsh -NoProfile -File ./android.ps1
+pwsh -NoProfile -File ./rtsp.ps1
+pwsh -NoProfile -File ./edit.ps1
+pwsh -NoProfile -File ./play.ps1
+pwsh -NoProfile -File ./managed.ps1
+pwsh -NoProfile -File ./baseline.ps1
+pwsh -NoProfile -File ./bench.ps1
+pwsh -NoProfile -File ./media.ps1
+pwsh -NoProfile -File ./scan.ps1
+pwsh -NoProfile -File ./repeat.ps1
+pwsh -NoProfile -File ./series.ps1
+pwsh -NoProfile -File ./stream.ps1
+py -3 -B ./verify.py
+```
+
+- SDK Windows Release 清理重编后 CTest 588/588，Input 74/74，均零跳过。Unity EditMode 125/125、PlayMode 10/10。离线 Python 24/24。Android arm64-v8a API 26 的 RKNN SDK 和 Input 在 HV_STAGE0_TRACE 开、关两种配置均成功链接。托管 Android 两种配置、旧 Input 兼容、Demo、公开接口、架构、组件目录与五处镜像检查通过。独立编译 Demo 有 114 条 CS0649 警告。
+- 受控 CPU 借用提交在复制第 42 帧时暂停，最多等待读取 80 ms。旧版两档各 3 次都要等恢复后才能读。新版两档各 3 次均在暂停中读到第 41 帧，之后收到 42，读取中位数均 0.019 ms。此为等待依赖验证。
+- 同一段 Exercise-11-2.mp4 每档 12 帧送模数据合计 28,753,920 字节，与基线逐字节相同。Windows x64 每档每版 6 轮交替，每轮预热 12 次、计 192 次，整帧复制、四区遮罩、预处理、记录后端及解码合计 P95 的六轮中位数，中档 5.017 → 0.770 ms，高档 10.968 → 1.863 ms。使用录制输出，不计真实 NPU 与渲染等待。
+- 最终版 Windows CPU RTSP 15.159 秒接收 373 帧、234 个新结果，输入与运行时错误均为 0。另按旧、新、新、旧各约 15 秒独立复跑，接收 375、377、374、377 帧，得到 276、281、278、270 个新结果，均无输入与运行时错误。隔离 Unity 工程核验 DLL 哈希，3361 次轮询对应 3361 次配对读取，221 次结果变化发出 221 次事件，关闭成功。解码 MP4 有 H.264 SEI 截断提示，两档都取足 12 帧。结果与脚本保存在同级阶段目录。
+- 尚未运行 Android Vulkan、ARM64 NEON 或 RK3588 推理，未测目标游戏帧时间。保留 GPU 同步、模型大小和画质，无法据此判断整屏顿挫已消失。下一阶段按原顺序处理恢复、退出与预览。
+
 ## 2026-12-12 阶段 2 · 骨骼结果一致性与分区替换
 
 本轮按整屏顿挫分析中的新顺序执行。以 `5352124` 为基线，复核 T11，`8eb0e02` 修复 T12、T13，`6f4f566` 单独修复 T14。仅在 `codex/rk3588-sdk-p2` 做本地验证。保留已发布的模型、分辨率、C ABI 前缀、Unity 公开接口和仓库内预编译插件。使用新路径需要配套构建原生库。
