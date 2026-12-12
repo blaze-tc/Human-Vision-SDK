@@ -383,6 +383,79 @@ namespace HumanVision.Tests
         }
 
         [Test]
+        public unsafe void CapabilityTextComparisonHonorsFieldBoundaries()
+        {
+            RuntimeCapabilitiesNative a = default, b = default;
+            b.Source[1] = 1;
+            Assert.True(a.HasSameText(ref b), "Ignore bytes after NUL.");
+            b.Source[0] = 1;
+            Assert.False(a.HasSameText(ref b));
+            b = a; b.ImageService[0] = 1;
+            Assert.False(a.HasSameText(ref b));
+            b = a; b.Backend[0] = 1;
+            Assert.False(a.HasSameText(ref b));
+            for (int i = 0; i < 512; ++i) a.FallbackReason[i] = 1;
+            b = a;
+            Assert.True(a.HasSameText(ref b));
+            b.FallbackReason[511] = 2;
+            Assert.False(a.HasSameText(ref b), "Compare the last byte of a full buffer.");
+        }
+
+        [Test]
+        [Platform("Win")]
+        public unsafe void CapabilityRefreshReusesStableTextAndPublishesChanges()
+        {
+            var root = Environment.GetEnvironmentVariable("HV_TEST_RUNTIME_ROOT");
+            if (string.IsNullOrEmpty(root)) Assert.Ignore("Set HV_TEST_RUNTIME_ROOT to run the CPU capability fixture.");
+            var control = new HumanVisionRuntimeControl(new HumanVisionConfig { RuntimeRoot = root, Profile = "cpu", MaxBodies = 1 });
+            try {
+                for (int i = 0; !control.PollStarted(out string error); ++i) {
+                    Assert.That(error, Is.Empty); Assert.Less(i, 2000); System.Threading.Thread.Sleep(5);
+                }
+                const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                var api = (RuntimeControlBindings)typeof(HumanVisionRuntimeControl).GetField("api", flags).GetValue(control);
+                var field = typeof(RuntimeControlBindings).GetField("GetCapabilities", flags);
+                var deadline = typeof(HumanVisionRuntimeControl).GetField("nextCapabilitiesAt", flags);
+                var original = api.GetCapabilities;
+                int calls = 0;
+                int Read(IntPtr handle, ref RuntimeCapabilitiesNative caps) {
+                    int status = original(handle, ref caps);
+                    if (status != RuntimeControlBindings.Ok) return status;
+                    ++calls;
+                    // 单独改变数字标志，再改变等长的 UTF-8 文本，最后恢复真实能力。
+                    if (calls <= 3) {
+                        caps.UsesGpuImageService = calls == 1 ? 0u : 1u;
+                        fixed (byte* p = caps.FallbackReason) {
+                            p[0] = 0xe4; p[1] = 0xb8; p[2] = calls == 3 ? (byte)0x89 : (byte)0x80; p[3] = 0;
+                        }
+                    }
+                    return status;
+                }
+                HumanVisionRuntimeProgress Refresh() {
+                    deadline.SetValue(control, 0L);
+                    Assert.True(control.TryGetProgress(out var result));
+                    return result;
+                }
+                try {
+                    var baseline = Refresh();
+                    field.SetValue(api, new RuntimeControlBindings.CapsFn(Read));
+                    var first = Refresh();
+                    var next = Refresh();
+                    Assert.False(first.UsesGpuImageService);
+                    Assert.True(next.UsesGpuImageService);
+                    Assert.AreEqual("一", next.FallbackReason);
+                    Assert.AreSame(first.FallbackReason, next.FallbackReason, "Stable capabilities must reuse decoded strings.");
+                    Assert.AreEqual("三", Refresh().FallbackReason);
+                    Assert.AreEqual(baseline.FallbackReason, Refresh().FallbackReason);
+                    Assert.AreEqual(4, calls);
+                } finally { field.SetValue(api, original); }
+            } finally {
+                control.RequestClose();
+                for (int i = 0; i < 1000 && !control.PollRetired(); ++i) System.Threading.Thread.Sleep(5);
+                Assert.True(control.Released);
+            }
+        }
+        [Test]
         public void BatchedIdentityKeepsUnconsumedHeadersAndBothCursors()
         {
             const int stride = 12952;

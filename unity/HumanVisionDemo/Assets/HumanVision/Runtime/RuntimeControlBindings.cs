@@ -32,6 +32,24 @@ namespace HumanVision.Interop
         internal string ImageServiceText { get { fixed (byte* text = ImageService) return RuntimeControlBindings.Text(text, 128); } }
         internal string BackendText { get { fixed (byte* text = Backend) return RuntimeControlBindings.Text(text, 128); } }
         internal string FallbackText { get { fixed (byte* text = FallbackReason) return RuntimeControlBindings.Text(text, 512); } }
+
+        internal bool HasSameText(ref RuntimeCapabilitiesNative other)
+        {
+            fixed (byte* a = Source, b = other.Source) if (!SameText(a, b, 128)) return false;
+            fixed (byte* a = ImageService, b = other.ImageService) if (!SameText(a, b, 128)) return false;
+            fixed (byte* a = Backend, b = other.Backend) if (!SameText(a, b, 128)) return false;
+            fixed (byte* a = FallbackReason, b = other.FallbackReason) return SameText(a, b, 512);
+        }
+
+        // 沿用 Text 的 UTF-8 截止规则，忽略终止符之后的字节。
+        private static bool SameText(byte* a, byte* b, int capacity)
+        {
+            for (int i = 0; i < capacity; ++i) {
+                if (a[i] != b[i]) return false;
+                if (a[i] == 0) break;
+            }
+            return true;
+        }
     }
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
     internal struct RuntimeStatsV3Native

@@ -107,6 +107,7 @@ namespace HumanVision
         private bool closeRequested, released;
         private readonly int retirementSlot;
         private long nextCapabilitiesAt;
+        private RuntimeCapabilitiesNative lastCapabilities;
         private string actualSource, actualImageService, actualBackend, fallbackReason;
         private bool usesGpuImageService;
         private IntPtr observationBuffer;
@@ -235,8 +236,12 @@ namespace HumanVision
             var caps = new RuntimeCapabilitiesNative { Size = (uint)Marshal.SizeOf<RuntimeCapabilitiesNative>(), Version = 1 };
             int status = api.GetCapabilities(controller, ref caps);
             if (status != RuntimeControlBindings.Ok) return status;
-            actualSource = caps.SourceText; actualImageService = caps.ImageServiceText;
-            actualBackend = SemanticBackend(caps.BackendText); fallbackReason = caps.FallbackText;
+            // 仍按原周期查询驱动能力。内容不变时复用字符串，避免 Unity 主线程周期性分配。
+            if (actualSource == null || !lastCapabilities.HasSameText(ref caps)) {
+                actualSource = caps.SourceText; actualImageService = caps.ImageServiceText;
+                actualBackend = SemanticBackend(caps.BackendText); fallbackReason = caps.FallbackText;
+                lastCapabilities = caps;
+            }
             usesGpuImageService = caps.UsesGpuImageService != 0; nextCapabilitiesAt = now + 250000;
             return status;
         }
