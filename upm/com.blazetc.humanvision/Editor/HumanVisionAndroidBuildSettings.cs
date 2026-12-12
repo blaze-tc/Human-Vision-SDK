@@ -333,7 +333,36 @@ namespace HumanVision.Editor
         {
             var descriptor = HumanVisionAndroidRuntimeModeRegistry.Resolve(HumanVisionAndroidRuntimeSettings.instance.RuntimeModeId);
             WriteSelectionMetadata(FindApplicationManifest(path), descriptor, Path.Combine(Application.streamingAssetsPath, "HumanVision", "Runtime"));
+#if UNITY_6000_0_OR_NEWER
+            var library = Directory.Exists(Path.Combine(path, "unityLibrary")) ? Path.Combine(path, "unityLibrary") : path;
+            UseGradleNamespace(library, "HumanVisionPermissions.androidlib", "com.humanvision.permissions");
+            UseGradleNamespace(library, "HumanVisionInputPermissions.androidlib", "com.blazetc.humanvision.input.permissions");
+#endif
         }
+
+#if UNITY_6000_0_OR_NEWER
+        // 旧编辑器依赖源清单的 package。只在 Unity 已为本 SDK 生成相同 namespace 后处理导出副本。
+        private static void UseGradleNamespace(string library, string module, string expected)
+        {
+            string directory = Path.Combine(library, module);
+            string gradle = Path.Combine(directory, "build.gradle");
+            string manifest = Path.Combine(directory, "AndroidManifest.xml");
+            if (!File.Exists(gradle) || !File.Exists(manifest)) return;
+            if (!File.ReadLines(gradle).Any(line => line.Trim() == "namespace \"" + expected + "\"" ||
+                                                 line.Trim() == "namespace '" + expected + "'")) return;
+            var xml = new XmlDocument { PreserveWhitespace = true };
+            xml.Load(manifest);
+            if (xml.DocumentElement?.GetAttribute("package") != expected) return;
+            xml.DocumentElement.RemoveAttribute("package");
+            string temporary = manifest + "." + Guid.NewGuid().ToString("N");
+            try {
+                xml.Save(temporary);
+                File.Replace(temporary, manifest, null);
+            } finally {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
+        }
+#endif
 
         public static void WriteSelectionMetadata(string manifestPath, HumanVisionAndroidRuntimeModeDescriptor descriptor)
         {
