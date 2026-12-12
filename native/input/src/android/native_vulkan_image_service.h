@@ -13,7 +13,7 @@ class NativeVulkanImageService {
 public:
   explicit NativeVulkanImageService(Session &);
   ~NativeVulkanImageService();
-  bool Open(const HV_InputNativeOptionsV1 &, std::string &error);
+  bool Open(const HV_InputNativeOptionsV1 &, std::string &error, bool readback_only=false);
   void BeginGeneration(uint64_t);
   void Queue(AndroidDecodedImage &);
   void Removed(AImageReader *, AHardwareBuffer *);
@@ -22,7 +22,7 @@ public:
   bool Retired();
   int Device(HV_InputNativeDeviceV1 &);
   int Pool(HV_InputNativePoolV1 &);
-  int Acquire(uint64_t, HV_InputNativeFrameV1 &, uint32_t timeout_ms = 0);
+  int Acquire(uint64_t, HV_InputNativeFrameV1 &, uint32_t timeout_ms = 0, bool cpu_reader=false);
   int Copy(uint32_t, uint64_t, uint64_t, void *, uint32_t);
   int RequestCapture(uint64_t &);
   int CopyCapture(uint64_t, void *, uint32_t, HV_InputFrameInfo &);

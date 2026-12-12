@@ -1,4 +1,5 @@
 #include "composition/source_binding.h"
+#include "../../native/input/src/private_cpu_readback.h"
 #include "../../native/diagnostics/stage0_trace.h"
 #include "composition/session.h"
 #include "composition/native_input_gpu_source.h"
@@ -151,7 +152,13 @@ bool NativeSourceBinding::Open(const OwnedSourceConfig& config,bool gpu_route,ui
     HV_InputNativeOptionsV1 native{sizeof(native),1,options,config_.hardware_avc_codec.c_str(),
         config.width,config.height,config.rotation_degrees,config.mirror_x,gpu_route?0u:1u};
     char message[1024]{};
-    if(api_.open_native(&native,&handle_,message,sizeof(message))!=HV_INPUT_OK) {
+    hvinput::QueryReadbackApi readback_api=nullptr;
+#if defined(HV_INPUT_CPU_READBACK_ONLY)
+    readback_api=reinterpret_cast<hvinput::QueryReadbackApi>(dlsym(library_.get(),"HV_Input_QueryPrivateReadbackV1"));
+#endif
+    // Only the two explicit RKNN CPU consumers have no analysis AHB import.
+    if(hvinput::OpenAnalysisInput(config.requires_wide_analysis&&!gpu_route,readback_api,
+        native,api_.open_native,api_.wait,&handle_,message,sizeof(message))!=HV_INPUT_OK) {
         error=message[0]?message:"Native Vulkan input failed to open";return false;
     }
 #else

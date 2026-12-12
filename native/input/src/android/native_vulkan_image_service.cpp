@@ -32,7 +32,8 @@ struct NativeVulkanImageService::State {
   void Fill(NativeRgbaSlot &slot,uint64_t sequence,uint32_t index,int degrees,bool mirrored,
             bool top_left=true) {
     AHardwareBuffer_Desc output{}, input{};
-    AHardwareBuffer_describe(slot.ahb, &output);
+    if (slot.ahb) AHardwareBuffer_describe(slot.ahb, &output);
+    else { output.width=gpu.AnalysisWidth(); output.height=gpu.AnalysisHeight(); }
     AHardwareBuffer_describe(active.buffer, &input);
     auto &f = slot.frame;f={};f.size=sizeof(f);f.version=1;
     f.hardware_buffer=slot.ahb;f.hardware_buffer_usage=slot.usage;
@@ -160,9 +161,9 @@ NativeVulkanImageService::~NativeVulkanImageService() {
     state_->worker.join();
 }
 bool NativeVulkanImageService::Open(const HV_InputNativeOptionsV1 &config,
-                                    std::string &error) {
+                                    std::string &error, bool readback_only) {
   auto &s = *state_;
-  if (!s.gpu.Open(config)) {
+  if (!s.gpu.Open(config,readback_only)) {
     error = s.gpu.error;
     return false;
   }
@@ -246,6 +247,7 @@ int NativeVulkanImageService::Device(HV_InputNativeDeviceV1 &d) {
   return HV_INPUT_OK;
 }
 int NativeVulkanImageService::Pool(HV_InputNativePoolV1 &pool) {
+  if (state_->gpu.ReadbackOnly()) return HV_INPUT_INVALID;
   const auto &slots = state_->gpu.slots;
   AHardwareBuffer_Desc desc{};
   AHardwareBuffer_describe(slots[0].ahb, &desc);
@@ -264,8 +266,9 @@ int NativeVulkanImageService::Pool(HV_InputNativePoolV1 &pool) {
 }
 int NativeVulkanImageService::Acquire(uint64_t after,
                                       HV_InputNativeFrameV1 &frame,
-                                      uint32_t timeout_ms) {
+                                      uint32_t timeout_ms, bool cpu_reader) {
   auto &s = *state_;
+  if (cpu_reader != s.gpu.ReadbackOnly()) return HV_INPUT_INVALID;
   std::unique_lock<std::mutex> lock(s.mutex);
   if (timeout_ms)
     {

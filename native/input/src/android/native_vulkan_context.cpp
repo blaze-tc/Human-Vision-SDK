@@ -71,7 +71,9 @@ uint32_t NativeVulkanContext::MemoryType(uint32_t bits,
       return i;
   return UINT32_MAX;
 }
-bool NativeVulkanContext::Open(const HV_InputNativeOptionsV1 &config) {
+bool NativeVulkanContext::Open(const HV_InputNativeOptionsV1 &config,bool readback_only) {
+  if(readback_only && config.enable_readback!=1)return Fail("private analysis requires host readback");
+  readback_only_=readback_only;
   width_ = config.width;
   height_ = config.height;
   library_ = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
@@ -271,6 +273,10 @@ bool NativeVulkanContext::Open(const HV_InputNativeOptionsV1 &config) {
   if (!MakeScratch(width_, height_, scratch_, scratch_memory_, scratch_view_))
     return false;
   for (auto &slot : slots) {
+    if (readback_only_) {
+      if (!MakeStaging(slot,width_,height_)) return false;
+      continue;
+    }
     slot.usage = allocation_usage;
     if (!MakeOutput(slot, config.enable_readback != 0))
       return false;
@@ -548,6 +554,9 @@ void NativeVulkanContext::RecordOutput(AndroidDecodedImage &source, CacheEntry &
     uint32_t width,uint32_t height,unsigned descriptor,int rotation,bool mirror) {
   auto* resource=static_cast<Imported*>(entry.resource);
   const auto family=identity.queue_family;
+  // Descriptor 0 is analysis. Live and the public V1 route must still write
+  // their external image and hand queue-family ownership to its consumer.
+  const bool external_image = descriptor!=0 || !readback_only_;
   VkImageMemoryBarrier prepare[]={
     Barrier(scratch,used?VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:VK_IMAGE_LAYOUT_UNDEFINED,
       VK_IMAGE_LAYOUT_GENERAL,used?VK_ACCESS_TRANSFER_READ_BIT:0,VK_ACCESS_SHADER_WRITE_BIT),
@@ -557,7 +566,7 @@ void NativeVulkanContext::RecordOutput(AndroidDecodedImage &source, CacheEntry &
       slot.written?family:VK_QUEUE_FAMILY_IGNORED)};
   CmdPipelineBarrier(command_,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
-    0,0,nullptr,0,nullptr,2,prepare);
+    0,0,nullptr,0,nullptr,external_image?2:1,prepare);
   // Live descriptor2 is a Unity-sampled texture: store bottom-left rows so a
   // default Unity material samples it correctly. Analysis/exact stay top-left.
   RecordInputConversion(*this,device,command_,resource,resource->descriptors[descriptor],
@@ -569,8 +578,9 @@ void NativeVulkanContext::RecordOutput(AndroidDecodedImage &source, CacheEntry &
   VkImageCopy copy{};
   copy.srcSubresource=copy.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
   copy.extent={width,height,1};
-  CmdCopyImage(command_,scratch,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-    slot.image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+  if(external_image)
+    CmdCopyImage(command_,scratch,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 slot.image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
   VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
   if(slot.staging) {
     VkBufferImageCopy region{};region.imageSubresource=copy.srcSubresource;region.imageExtent=copy.extent;
@@ -583,7 +593,7 @@ void NativeVulkanContext::RecordOutput(AndroidDecodedImage &source, CacheEntry &
     VK_ACCESS_TRANSFER_WRITE_BIT,0,family,VK_QUEUE_FAMILY_EXTERNAL_KHR);
   CmdPipelineBarrier(command_,VK_PIPELINE_STAGE_TRANSFER_BIT,
     VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-    0,0,nullptr,slot.staging?1:0,slot.staging?&host:nullptr,1,&release);
+    0,0,nullptr,slot.staging?1:0,slot.staging?&host:nullptr,external_image?1:0,external_image?&release:nullptr);
 }
 void NativeVulkanContext::RecordCapture(AndroidDecodedImage &source,CacheEntry &entry,
                                        int rotation,bool mirror) {
@@ -637,8 +647,11 @@ bool NativeVulkanContext::RunFence(NativeRgbaSlot *analysis,NativeRgbaSlot *live
   submit.pWaitDstStageMask = &stage;
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &command_;
-  submit.signalSemaphoreCount = 1;
-  submit.pSignalSemaphores = &ready_;
+  // Only a public analysis lease transfers an external synchronization fd.
+  // Live and CPU-only leases are published after the checked producer fence.
+  const bool export_fd = analysis && !readback_only_;
+  submit.signalSemaphoreCount = export_fd ? 1 : 0;
+  submit.pSignalSemaphores = export_fd ? &ready_ : nullptr;
   VkResult submitted = HV0_TIMED("convert_submit",QueueSubmit(queue_, 1, &submit, fence_));
   if (!Check(submitted, "submit native conversion")) {
     // Only the two specified out-of-memory failures guarantee unchanged resources.
@@ -654,7 +667,7 @@ bool NativeVulkanContext::RunFence(NativeRgbaSlot *analysis,NativeRgbaSlot *live
     close(slot.producer_fd);
   slot.producer_fd = -1;
   int exported_fd = -1;
-  const VkResult exported = GetSemaphoreFdKHR(device, &proof, &exported_fd);
+  const VkResult exported = export_fd ? GetSemaphoreFdKHR(device, &proof, &exported_fd) : VK_SUCCESS;
   if (exported == VK_SUCCESS)
     slot.producer_fd = exported_fd;
   // Only the dedicated conversion worker waits. Decoder, caller and Unity never
@@ -699,9 +712,6 @@ bool NativeVulkanContext::RunFence(NativeRgbaSlot *analysis,NativeRgbaSlot *live
           HV0_TIMED("capture_invalidate",InvalidateMappedMemoryRanges(device, 1, &range)) == VK_SUCCESS;
     }
   }
-  // Live consumers see an already observed producer fence and receive fd -1.
-  // Preserve the original NativeV1 exported-fd contract for analysis consumers.
-  if(!analysis&&slot.producer_fd>=0){close(slot.producer_fd);slot.producer_fd=-1;}
   if (!Check(exported, "export producer completion fd"))return false;
   return true;
 }

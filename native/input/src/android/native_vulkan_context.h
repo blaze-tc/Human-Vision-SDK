@@ -29,7 +29,7 @@ class NativeVulkanContext : public InputConversionApi {
   VkCommandBuffer command_{};
   VkFence fence_{};
   VkSemaphore acquire_{}, ready_{};
-  bool scratch_used_{};
+  bool scratch_used_{}, readback_only_{};
   VkImage live_scratch_{};
   VkImageView live_scratch_view_{};
   VkDeviceMemory live_scratch_memory_{};
@@ -88,7 +88,10 @@ public:
   bool unfenced = false;
   NativeVulkanContext();
   ~NativeVulkanContext();
-  bool Open(const HV_InputNativeOptionsV1 &);
+  bool Open(const HV_InputNativeOptionsV1 &,bool readback_only=false);
+  bool ReadbackOnly() const { return readback_only_; }
+  uint32_t AnalysisWidth() const { return width_; }
+  uint32_t AnalysisHeight() const { return height_; }
   bool Convert(AndroidDecodedImage &, int slot, int rotation, bool mirror,
                bool capture);
   bool PrepareLive(uint32_t width,uint32_t height);

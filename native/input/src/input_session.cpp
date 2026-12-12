@@ -5,6 +5,7 @@
 #include <cstdio>
 #ifdef __ANDROID__
 #include "android/input_vulkan_private.h"
+#include "private_cpu_readback.h"
 #include "android/native_vulkan_image_service.h"
 #include "native_live_contract.h"
 #include "android_input_vulkan.h"
@@ -139,7 +140,7 @@ HV_INPUT_API int HV_INPUT_CALL HV_Input_QueryClock(HV_InputClockInfo *p) {
   return 0;
 }
 static int OpenInput(const HV_InputOptions *o, HV_InputHandle *out,
-    const HV_InputNativeOptionsV1 *native, char *error, uint32_t capacity) {
+    const HV_InputNativeOptionsV1 *native, char *error, uint32_t capacity, bool readback_only=false) {
   if (!out)
     return HV_INPUT_INVALID;
   *out = nullptr;
@@ -174,7 +175,7 @@ static int OpenInput(const HV_InputOptions *o, HV_InputHandle *out,
       s->hardware_codec=native->hardware_avc_codec;
       s->native_output=std::make_shared<hvinput::NativeVulkanImageService>(*s);
       std::string detail;
-      if(!s->native_output->Open(*native,detail)) {
+      if(!s->native_output->Open(*native,detail,readback_only)) {
         std::snprintf(error,capacity,"%s",detail.c_str());
         return HV_INPUT_ERROR;
       }
@@ -196,8 +197,8 @@ static int OpenInput(const HV_InputOptions *o, HV_InputHandle *out,
 HV_INPUT_API int HV_INPUT_CALL HV_Input_Open(const HV_InputOptions *o,HV_InputHandle *out) {
   return OpenInput(o,out,nullptr,nullptr,0);
 }
-HV_INPUT_API int HV_INPUT_CALL HV_Input_OpenNativeV1(const HV_InputNativeOptionsV1* o,
-    HV_InputHandle* out,char* error,uint32_t capacity) {
+static int OpenNative(const HV_InputNativeOptionsV1* o,
+    HV_InputHandle* out,char* error,uint32_t capacity,bool readback_only) {
   if(out)*out=nullptr;
   if(!out || !error || !capacity)return HV_INPUT_INVALID;
   error[0]=0;
@@ -208,7 +209,7 @@ HV_INPUT_API int HV_INPUT_CALL HV_Input_OpenNativeV1(const HV_InputNativeOptions
     return HV_INPUT_INVALID;
   }
 #ifdef __ANDROID__
-  int status=OpenInput(&o->source,out,o,error,capacity);
+  int status=OpenInput(&o->source,out,o,error,capacity,readback_only);
   if(status!=HV_INPUT_OK && !error[0])std::snprintf(error,capacity,"native Input open failed (%d)",status);
   return status;
 #else
@@ -216,6 +217,29 @@ HV_INPUT_API int HV_INPUT_CALL HV_Input_OpenNativeV1(const HV_InputNativeOptions
   return HV_INPUT_ERROR;
 #endif
 }
+HV_INPUT_API int HV_INPUT_CALL HV_Input_OpenNativeV1(const HV_InputNativeOptionsV1* o,
+    HV_InputHandle* out,char* error,uint32_t capacity) {
+  return OpenNative(o,out,error,capacity,false);
+}
+#if defined(__ANDROID__) && defined(HV_INPUT_CPU_READBACK_ONLY)
+static int HV_INPUT_CALL OpenPrivateReadback(const HV_InputNativeOptionsV1* o,
+    HV_InputHandle* out,char* error,uint32_t capacity) {
+  if(out)*out=nullptr;
+  if(!Valid(o)||o->enable_readback!=1)return HV_INPUT_INVALID;
+  return OpenNative(o,out,error,capacity,true);
+}
+static int HV_INPUT_CALL WaitPrivateReadback(HV_InputHandle h,uint64_t after,uint32_t timeout,
+    HV_InputNativeFrameV1* frame) {
+  if(!h||!h->native_output||!Valid(frame)||timeout>60000)return HV_INPUT_INVALID;
+  return h->native_output->Acquire(after,*frame,timeout,true);
+}
+HV_INPUT_API int HV_INPUT_CALL HV_Input_QueryPrivateReadbackV1(hvinput::PrivateReadbackApi* api) {
+  if(!Valid(api)||api->size!=sizeof(*api))return HV_INPUT_INVALID;
+  api->open=OpenPrivateReadback;
+  api->wait=WaitPrivateReadback;
+  return HV_INPUT_OK;
+}
+#endif
 HV_INPUT_API int HV_INPUT_CALL HV_Input_GetNativeDeviceV1(HV_InputHandle h, HV_InputNativeDeviceV1* d) {
 #ifdef __ANDROID__
   if(h && h->native_output && Valid(d))return h->native_output->Device(*d);

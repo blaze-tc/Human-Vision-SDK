@@ -1,4 +1,5 @@
 #include "composition/source_binding.h"
+#include "../../native/input/src/private_cpu_readback.h"
 #include "composition/session.h"
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -22,6 +23,39 @@ struct PreviewMember {using type=PreviewMailbox NativeSourceBinding::*;friend ty
 template struct SourceMemberAccess<PreviewMember,&NativeSourceBinding::preview_>;
 struct PublishMember {using type=void(NativeSourceBinding::*)(const HV_InputFrameInfo&,uint64_t);friend type SourceMember(PublishMember);};
 template struct SourceMemberAccess<PublishMember,&NativeSourceBinding::PublishCpuPreview>;
+TEST(NativeSourceBinding, ReadbackOnlyRequiresNegotiation) {
+    using namespace hvinput;
+    HV_InputNativeOptionsV1 options{};options.enable_readback=1;
+    auto publicOpen = +[](const HV_InputNativeOptionsV1*,HV_InputHandle* h,char*,uint32_t) {
+        *h=reinterpret_cast<HV_InputHandle>(uintptr_t{1});return int(HV_INPUT_OK);
+    };
+    auto publicWait = +[](HV_InputHandle,uint64_t,uint32_t,HV_InputNativeFrameV1*) {return int(HV_INPUT_NO_FRAME);};
+    auto query = +[](PrivateReadbackApi* api) {
+        api->open=[](const HV_InputNativeOptionsV1*,HV_InputHandle* h,char*,uint32_t) {
+            *h=reinterpret_cast<HV_InputHandle>(uintptr_t{2});return int(HV_INPUT_OK);
+        };
+        api->wait=[](HV_InputHandle,uint64_t,uint32_t,HV_InputNativeFrameV1*) {return int(HV_INPUT_BUSY);};
+        return int(HV_INPUT_OK);
+    };
+    auto open=[&](bool eligible,QueryReadbackApi lookup,bool privateExpected){
+        HV_InputHandle h=nullptr;char message[128]{};auto wait=publicWait;
+        ASSERT_EQ(OpenAnalysisInput(eligible,lookup,options,publicOpen,wait,&h,message,sizeof(message)),HV_INPUT_OK);
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(h),privateExpected?2u:1u);
+        EXPECT_EQ(wait==publicWait,!privateExpected);
+    };
+    open(true,nullptr,false); // old plugin
+    open(false,query,false); // mixed / public image consumer
+    open(true,query,true);
+    options.enable_readback=0;open(true,query,false);
+    options.enable_readback=1;
+    open(true,[](PrivateReadbackApi*){return int(HV_INPUT_INVALID);},false);
+    open(true,[](PrivateReadbackApi* api){api->version=77;return int(HV_INPUT_OK);},false);
+    open(true,[](PrivateReadbackApi* api){
+        api->open=[](const HV_InputNativeOptionsV1*,HV_InputHandle*,char*,uint32_t){return int(HV_INPUT_ERROR);};
+        api->wait=[](HV_InputHandle,uint64_t,uint32_t,HV_InputNativeFrameV1*){return int(HV_INPUT_BUSY);};
+        return int(HV_INPUT_OK);
+    },false);
+}
 TEST(NativeSourceBinding, LiveOnlyDoesNotAllocateCpuMailbox) {
     EXPECT_FALSE(NeedsCpuPreview(true,true,true));
     EXPECT_TRUE(NeedsCpuPreview(true,false,true));

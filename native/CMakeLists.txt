@@ -96,6 +96,10 @@ add_library(humanvision_internal STATIC
     src/tracking/center_iou_tracker.cpp)
 
 add_library(HumanVision::Internal ALIAS humanvision_internal)
+option(HV_INPUT_CPU_READBACK_ONLY "Negotiate private CPU-only RKNN analysis with matching Input" OFF)
+if(ANDROID AND HV_INPUT_CPU_READBACK_ONLY)
+    target_compile_definitions(humanvision_internal PRIVATE HV_INPUT_CPU_READBACK_ONLY=1)
+endif()
 option(HV_STAGE0_TRACE "Private bounded frame timeline (not for release)" OFF)
 if(HV_STAGE0_TRACE)
     target_sources(humanvision_internal PRIVATE diagnostics/stage0_trace.cpp)
