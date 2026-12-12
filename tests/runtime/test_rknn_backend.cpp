@@ -32,6 +32,25 @@ TEST(FiniteTensor, ChecksEveryLaneAndTailWithoutChangingBits) {
     }
     EXPECT_TRUE(AllFinite(nullptr,0));EXPECT_FALSE(AllFinite(nullptr,1));
 }
+TEST(FiniteTensor, MisalignedSlicesRespectBothBoundsAndAllFiniteExponents) {
+    alignas(16) std::array<float, 72> data{};
+    for(size_t offset=1;offset<=4;++offset)for(size_t count=0;count<=65;++count) {
+        data.fill(std::numeric_limits<float>::infinity());
+        auto* start=data.data()+offset;
+        for(size_t i=0;i<count;++i){
+            const float finite[]={std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest(),
+                                  std::numeric_limits<float>::denorm_min(), -0.0f};
+            start[i]=finite[i%4];
+        }
+        ASSERT_TRUE(humanvision::runtime::AllFinite(start,count))<<offset<<"/"<<count;
+        for(size_t i=0;i<count;++i){
+            const auto saved=start[i];
+            start[i]=std::numeric_limits<float>::quiet_NaN();
+            ASSERT_FALSE(humanvision::runtime::AllFinite(start,count))<<offset<<"/"<<count<<"/"<<i;
+            start[i]=saved;
+        }
+    }
+}
 TEST(RknnNativeInput, ReusedTightAndPaddedBuffersClearOnlyOwnedBytes) {
     using namespace humanvision::runtime::rknn;
     NativeInputTransform transform;const float mean[]={0.f,127.f,1.f},norm[]={1.f/255,1.f/128,-1.f};
