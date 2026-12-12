@@ -16,6 +16,11 @@ struct FrameBuffer {
     std::int64_t frame_id = 0;
     std::int64_t timestamp_us = 0;
     std::vector<std::uint8_t> bytes;
+
+    HV_VideoFrame View() const noexcept {
+        return {sizeof(HV_VideoFrame),width,height,stride_bytes,pixel_format,frame_id,
+                timestamp_us,bytes.data(),static_cast<int32_t>(bytes.size())};
+    }
 };
 
 int BytesPerPixel(HV_PixelFormat format) noexcept;

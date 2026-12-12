@@ -111,6 +111,16 @@ bool RuntimeHost::Submit(const HV_VideoFrame& frame,const HV_RegionOfInterestV1*
 
 bool RuntimeHost::Submit(const HV_VideoFrame& frame, const FrameEnvelope& envelope,
                          const HV_RegionOfInterestV1* rois, uint32_t count, std::string& error) {
+    return SubmitImpl(frame,envelope,rois,count,error,nullptr);
+}
+
+bool RuntimeHost::SubmitOwned(FrameBuffer& frame, const FrameEnvelope& envelope, std::string& error) {
+    return SubmitImpl(frame.View(),envelope,nullptr,0,error,&frame);
+}
+
+bool RuntimeHost::SubmitImpl(const HV_VideoFrame& frame, const FrameEnvelope& envelope,
+                             const HV_RegionOfInterestV1* rois, uint32_t count, std::string& error,
+                             FrameBuffer* owned) {
     std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     if (!running_) {
         error = "Runtime Host is stopped";
@@ -142,11 +152,15 @@ bool RuntimeHost::Submit(const HV_VideoFrame& frame, const FrameEnvelope& envelo
     FrameSubmitStatus status;
 #if defined(HV_STAGE0_TRACE)
     FrameJobMetadata displaced{};
-    if (!slot_->Submit(frame, metadata, status, error, &displaced)) return false;
+    auto* replaced = &displaced;
+#else
+    FrameJobMetadata* replaced = nullptr;
+#endif
+    if (owned ? !slot_->SubmitOwned(*owned, metadata, status, error, replaced)
+              : !slot_->Submit(frame, metadata, status, error, replaced)) return false;
+#if defined(HV_STAGE0_TRACE)
     if(status==FrameSubmitStatus::kReplacedPending)
         HV0_EVENT("host_replaced",hvstage0::Identity(displaced.envelope),displaced.roi_count);
-#else
-    if (!slot_->Submit(frame, metadata, status, error)) return false;
 #endif
     HV0_EVENT("host_submit",hvstage0::Identity(metadata.envelope),count,status==FrameSubmitStatus::kReplacedPending);
     last_submitted_frame_ = frame.frame_id;

@@ -130,6 +130,16 @@ bool RuntimeSession::Submit(const HV_VideoFrame& frame,std::string& error){
  return Submit(frame,envelope,error);
 }
 bool RuntimeSession::Submit(const HV_VideoFrame& frame,const FrameEnvelope& producer,std::string& error){
+ std::lock_guard<std::mutex> writer(submit_mutex_);
+ const auto version=InputVersion();
+ if(profile_&&profile_->gpu_route){error="GPU profile accepts only Android Vulkan render events";return false;}
+ if(!profile_||closing_){error="Runtime Session is not accepting frames";return false;}
+ if(ValidateVideoFrame(&frame,error)!=HV_OK)return false;
+ latest_frame_slot_detail::CopyValidatedFrame(frame,staging_);
+ return SubmitOwned(staging_,producer,version,error);
+}
+bool RuntimeSession::SubmitOwned(FrameBuffer& owned,const FrameEnvelope& producer,uint64_t version,std::string& error){
+ const auto frame=owned.View();
  if(profile_&&profile_->gpu_route){error="GPU profile accepts only Android Vulkan render events";return false;}
  if(!profile_||closing_){error="Runtime Session is not accepting frames";return false;}
  if(ValidateVideoFrame(&frame,error)!=HV_OK)return false;
@@ -142,6 +152,7 @@ bool RuntimeSession::Submit(const HV_VideoFrame& frame,const FrameEnvelope& prod
  auto envelope=producer;envelope.BindCopiedFrame(frame);
  {
   HV0_LOCK(lock,mutex_,"lock.session_submit");
+  if(closing_||version!=InputVersion()){error="Frame source or region changed during submission";return false;}
   if(envelope.source_id==active_envelope_.source_id&&
      (envelope.generation<active_envelope_.generation||envelope.config_epoch<active_envelope_.config_epoch)){
    error="Frame envelope belongs to an expired source generation or configuration epoch";return false;
@@ -150,15 +161,16 @@ bool RuntimeSession::Submit(const HV_VideoFrame& frame,const FrameEnvelope& prod
   FrameSubmitStatus status;
 #if defined(HV_STAGE0_TRACE)
   FrameEnvelope displaced{};
-  if(!input_.Submit(frame,envelope,status,error,&displaced))return false;
+  if(!input_.SubmitOwned(owned,envelope,status,error,&displaced))return false;
 #else
-  if(!input_.Submit(frame,envelope,status,error))return false;
+  if(!input_.SubmitOwned(owned,envelope,status,error))return false;
 #endif
   HV0_EVENT("input_submit",hvstage0::Identity(envelope),frame.timestamp_us,frame.stride_bytes);
   if(status==FrameSubmitStatus::kReplacedPending)HV0_EVENT("input_replaced",hvstage0::Identity(displaced));
   if(envelope.source_id!=active_envelope_.source_id||envelope.generation!=active_envelope_.generation||
      envelope.config_epoch!=active_envelope_.config_epoch){
    active_envelope_=envelope;regions_pending_=true;
+   ++input_version_;
    stats_v2_.BeginSourceEpoch();
    stats_.source_frame_id=stats_.source_timestamp_us=0;
   }
@@ -179,6 +191,7 @@ bool RuntimeSession::SetRegions(const HV_Rect* regions,uint32_t count,int64_t re
  region_count_=count;for(uint32_t i=0;i<count;++i)regions_[i]=regions[i];revision_=revision;
  if(gpu_)gpu_->SetRevision(revision);
  regions_pending_=true;stats_.region_revision=revision;stats_v2_.InvalidateCurrent();
+ ++input_version_;
  stats_.source_frame_id=stats_.source_timestamp_us=0;Notify();return true;
 }
 bool RuntimeSession::AcceptGpuObservation(const GpuRuntimeHost::Completion& completion){
@@ -458,9 +471,10 @@ void RuntimeSession::Run(){
    std::string error;
    // Admission is measured separately from the earlier input slot overwrite.
    {HV0_SCOPE(maskTime,"mask",hvstage0::Identity(envelope));
-   if(!MaskRegions(source,regions.data(),count,masked,error)){HV0_EVENT("mask_failed",hvstage0::Identity(envelope));std::lock_guard<std::mutex> lock(mutex_);error_=error;++runtime_errors_;continue;}
+   if(count&&!MaskRegions(source,regions.data(),count,masked,error)){HV0_EVENT("mask_failed",hvstage0::Identity(envelope));std::lock_guard<std::mutex> lock(mutex_);error_=error;++runtime_errors_;continue;}
    }
-   source.data=masked.bytes.data();
+   auto& prepared=count?masked:frame;
+   source=prepared.View();
    HV0_LOCK(lock,mutex_,"lock.session_admit");
    if(closing_||envelope.region_revision!=revision_||envelope.source_id!=active_envelope_.source_id||
       envelope.generation!=active_envelope_.generation||envelope.config_epoch!=active_envelope_.config_epoch){
@@ -469,7 +483,10 @@ void RuntimeSession::Run(){
    const auto decision=body_admission_.Decide(source.timestamp_us,profile_->body_fps);
    if(decision==FrameRateCredit::Decision::Accepted){
     HV0_EVENT("admit",hvstage0::Identity(envelope));
-    if(!body_.Submit(source,envelope,nullptr,0,error)){
+    // Hands may still need the original pixels. Only transfer an exclusive frame.
+    const bool submitted=profile_->hands_enabled?body_.Submit(source,envelope,nullptr,0,error):
+                                                body_.SubmitOwned(prepared,envelope,error);
+    if(!submitted){
      HV0_EVENT("submit_failed",hvstage0::Identity(envelope));error_=error;++runtime_errors_;
     }
    }else{

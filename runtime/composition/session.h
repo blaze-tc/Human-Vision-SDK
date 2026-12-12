@@ -32,6 +32,8 @@ public:
             HV_QueryPluginV3Fn gpu_pipeline_query=nullptr,GpuConsumerSource* gpu_test_source=nullptr);
  bool Submit(const HV_VideoFrame&,std::string& error);
  bool Submit(const HV_VideoFrame&,const FrameEnvelope&,std::string& error);
+ uint64_t InputVersion() const noexcept {return input_version_.load(std::memory_order_acquire);}
+ bool SubmitOwned(FrameBuffer&,const FrameEnvelope&,uint64_t version,std::string& error);
  bool SetRegions(const HV_Rect*,uint32_t count,int64_t revision,std::string& error);
  BodySnapshot Copy(int64_t sample_time,HV_RuntimeStatsV1& stats,
                    BodySnapshot* raw=nullptr,FrameEnvelope* identity=nullptr,
@@ -70,6 +72,10 @@ private:
  std::unique_ptr<GpuRuntimeHost> gpu_;
  RuntimeHost body_,hand_;
  LatestFrameSlotWithMetadata<FrameEnvelope> input_;
+ // Only borrowed submissions need this writer. Result readers never take its lock.
+ std::mutex submit_mutex_;
+ FrameBuffer staging_;
+ std::atomic<uint64_t> input_version_{0};
  std::thread worker_;
  std::mutex event_mutex_;
  std::condition_variable event_ready_;

@@ -63,6 +63,8 @@ private:
     uint32_t VisibleState() const; // mutex_ held
     void FillCapabilities(HV_RuntimeCapabilitiesV1&) const; // mutex_ held
     mutable std::mutex mutex_;
+    std::mutex submit_mutex_;
+    FrameBuffer staging_;
     std::condition_variable wake_;
     OwnedRuntimeConfig config_;
     OwnedSourceConfig source_config_;

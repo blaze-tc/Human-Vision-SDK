@@ -79,7 +79,13 @@ uint32_t RuntimeController::VisibleState() const {
 }
 void RuntimeController::Retire() {
     std::unique_ptr<RuntimeSession> session;std::unique_ptr<NativeSourceBinding> source;
-    {std::lock_guard<std::mutex> lock(mutex_);admission_=false;session=std::move(session_);source=std::move(source_);}
+    {
+        // Retirement runs on the control thread. Let a borrowed write leave
+        // before allowing TryRelease to dispose its controller-owned staging.
+        std::lock_guard<std::mutex> writer(submit_mutex_);
+        std::lock_guard<std::mutex> lock(mutex_);
+        admission_=false;session=std::move(session_);source=std::move(source_);
+    }
     // Never hold the publication/query mutex while joining or waiting on a driver.
     if(source)source->StopIngestion();
     if(session){session->Stop();std::lock_guard<std::mutex> lock(mutex_);runtime_errors_+=session->ErrorCount();}
@@ -189,11 +195,26 @@ int RuntimeController::CopyPair(int64_t time,HV_CanonicalBodyV1* raw,HV_Canonica
     return HV_CONTROL_OK;
 }
 int RuntimeController::Submit(const HV_VideoFrame* frame) {
-    if(!frame)return HV_ERR_INVALID_ARGUMENT;std::lock_guard<std::mutex> lock(mutex_);
-    if(!session_||!admission_)return HV_ERR_NOT_INITIALIZED;
-    if(source_)return HV_ERR_INVALID_ARGUMENT; // one ingestion owner
-    FrameEnvelope envelope;envelope.config_epoch=epoch_;
-    std::string error;const bool ok=session_->Submit(*frame,envelope,error);if(!ok)error_=error;return ok?0:HV_ERR_INVALID_ARGUMENT;
+    if(!frame)return HV_ERR_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> writer(submit_mutex_);
+    FrameEnvelope envelope;
+    uint64_t version;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!session_||!admission_)return HV_ERR_NOT_INITIALIZED;
+        if(source_)return HV_ERR_INVALID_ARGUMENT;
+        if(ValidateVideoFrame(frame,error)!=HV_OK){error_=error;return HV_ERR_INVALID_ARGUMENT;}
+        if(session_->UsesGpuRoute()){error_="GPU profile accepts only Android Vulkan render events";return HV_ERR_INVALID_ARGUMENT;}
+        envelope.config_epoch=epoch_;version=session_->InputVersion();
+    }
+    // No borrowed Session pointer crosses the unlocked interval.
+    latest_frame_slot_detail::CopyValidatedFrame(*frame,staging_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(!session_||!admission_||source_||epoch_!=envelope.config_epoch)return HV_ERR_NOT_INITIALIZED;
+    const bool ok=session_->SubmitOwned(staging_,envelope,version,error);
+    if(!ok)error_=error;
+    return ok?0:HV_ERR_INVALID_ARGUMENT;
 }
 int RuntimeController::SetRegions(const HV_Rect* regions,uint32_t count,int64_t revision) {
     std::lock_guard<std::mutex> lock(mutex_);if(!session_||!admission_)return HV_ERR_NOT_INITIALIZED;

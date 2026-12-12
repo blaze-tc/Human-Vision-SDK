@@ -53,6 +53,29 @@ public:
         }
 
         latest_frame_slot_detail::CopyValidatedFrame(frame, pending_);
+        PublishLocked(metadata, status, error, displaced);
+        return true;
+    }
+
+    // The caller receives the old pending buffer, never a worker's live frame.
+    // A rejected submission leaves the caller's bytes and metadata intact.
+    bool SubmitOwned(FrameBuffer& frame, const Metadata& metadata, FrameSubmitStatus& status,
+                     std::string& error, Metadata* displaced = nullptr) {
+        const auto view = frame.View();
+        if (ValidateVideoFrame(&view, error) != HV_OK) return false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_) {
+            error = "frame slot is stopped";
+            return false;
+        }
+        std::swap(frame, pending_);
+        PublishLocked(metadata, status, error, displaced);
+        return true;
+    }
+
+private:
+    void PublishLocked(const Metadata& metadata, FrameSubmitStatus& status,
+                       std::string& error, Metadata* displaced) {
         // Pair the displaced identity with this exact overwrite while the slot is locked.
         if (has_pending_ && displaced) *displaced = pending_metadata_;
         pending_metadata_ = metadata;
@@ -64,9 +87,9 @@ public:
         has_pending_ = true;
         error.clear();
         condition_.notify_one();
-        return true;
     }
 
+public:
     bool WaitTake(FrameBuffer& destination) {
         Metadata metadata{};
         return WaitTake(destination, metadata);

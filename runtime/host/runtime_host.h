@@ -38,6 +38,7 @@ public:
     // Source clock provenance, identity, epochs and transforms come from the producer.
     bool Submit(const HV_VideoFrame&, const FrameEnvelope&, const HV_RegionOfInterestV1*,
                 uint32_t count, std::string& error);
+    bool SubmitOwned(FrameBuffer&, const FrameEnvelope&, std::string& error);
     bool Busy() const { const auto n=worker_count_.load();return n&&active_workers_.load()>=n; }
     uint32_t ActiveWorkers() const { return active_workers_.load(); }
     uint32_t WorkerCount() const { return worker_count_.load(); }
@@ -50,6 +51,8 @@ public:
     PipelineDiagnostics Diagnostics() const;
     void Stop();
 private:
+    bool SubmitImpl(const HV_VideoFrame&,const FrameEnvelope&,const HV_RegionOfInterestV1*,
+                    uint32_t count,std::string& error,FrameBuffer* owned);
     struct FrameJobMetadata {
         FrameEnvelope envelope;
         std::array<HV_RegionOfInterestV1, 16> rois{};

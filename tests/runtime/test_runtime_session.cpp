@@ -214,6 +214,39 @@ bool WaitBodyPublication(RuntimeSession& session,uint64_t cursor,ObservationEntr
 }
 }
 
+TEST(RuntimeSession, OwnedSubmissionRejectsRevisionOrSourceChangeDuringWrite) {
+ RuntimeSession session;std::string error;
+ ASSERT_TRUE(session.Start(HV_TEST_PROJECT_ROOT,"cpu",1,error))<<error;
+ humanvision::FrameBuffer writer;
+ auto pixels=humanvision::test::ReadBytes(HV_TEST_RAW_IMAGE_PATH);
+ auto frame=humanvision::test::MakeBgrFrame(pixels,218,346,42,HV_RuntimeClockUs());
+ humanvision::latest_frame_slot_detail::CopyValidatedFrame(frame,writer);
+ const auto ptr=writer.bytes.data();
+ const auto initial=session.InputVersion();
+ HV_Rect region{0,0,1,1};
+ ASSERT_TRUE(session.SetRegions(&region,1,1,error));
+ FrameEnvelope env;env.source_id=77;env.generation=1;env.config_epoch=3;
+ EXPECT_FALSE(session.SubmitOwned(writer,env,initial,error));
+ EXPECT_EQ(writer.bytes.data(),ptr);
+ auto before=session.InputVersion();
+ ASSERT_TRUE(session.SubmitOwned(writer,env,before,error))<<error;
+ EXPECT_NE(writer.bytes.data(),ptr);
+ auto entry=std::make_unique<ObservationEntry>();
+ ASSERT_TRUE(WaitBodyPublication(session,0,*entry))<<session.LastError();
+ EXPECT_EQ(session.StatsV2().source_frame_id,42);
+ frame.frame_id=43;frame.timestamp_us+=100000;
+ humanvision::latest_frame_slot_detail::CopyValidatedFrame(frame,writer);
+ auto newer=env;newer.generation=2;
+ EXPECT_FALSE(session.SubmitOwned(writer,newer,before,error));
+ ASSERT_TRUE(session.SubmitOwned(writer,newer,session.InputVersion(),error))<<error;
+ ASSERT_TRUE(WaitBodyPublication(session,entry->sequence,*entry));
+ EXPECT_EQ(session.StatsV2().source_frame_id,43);
+ humanvision::latest_frame_slot_detail::CopyValidatedFrame(frame,writer);
+ EXPECT_FALSE(session.SubmitOwned(writer,env,session.InputVersion(),error));
+ session.Stop();
+ EXPECT_FALSE(session.SubmitOwned(writer,newer,session.InputVersion(),error));
+}
+
 TEST(RuntimeSession, DuplicateFrameDoesNotAdvanceBody) {
  RuntimeSession session;std::string error;
  ASSERT_TRUE(session.Start(HV_TEST_PROJECT_ROOT,"cpu",1,error))<<error;

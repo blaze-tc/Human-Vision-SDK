@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -15,6 +16,44 @@ namespace {
 using humanvision::FrameBuffer;
 using humanvision::FrameSubmitStatus;
 using humanvision::LatestFrameSlot;
+
+TEST(LatestFrameSlot, LatestReplacesPendingOnly) {
+    humanvision::LatestFrameSlotWithMetadata<int> slot;
+    FrameBuffer writer, slow;
+    std::string error;
+    FrameSubmitStatus status{};
+    for (int width : {640, 960}) {
+        int height = width * 9 / 16;
+        for (int i = 1; i <= 32; ++i) {
+            writer.width=width; writer.height=height; writer.stride_bytes=width*4;
+            writer.pixel_format=HV_PIXEL_RGBA32; writer.frame_id=i; writer.timestamp_us=1000*i;
+            writer.bytes.assign(width*height*4, static_cast<uint8_t>(i));
+            const auto pixels = writer.bytes.data();
+            int displaced = 0;
+            ASSERT_TRUE(slot.SubmitOwned(writer,i,status,error,&displaced)) << error;
+            EXPECT_NE(writer.bytes.data(),pixels);
+            if (i == 1 || i == 32) {
+                int id = 0;
+                if (i==32) {
+                    EXPECT_EQ(slow.frame_id,1);
+                    EXPECT_TRUE(std::all_of(slow.bytes.begin(),slow.bytes.end(),[](uint8_t p){return p==1;}));
+                }
+                ASSERT_TRUE(slot.TryTake(slow,id));
+                EXPECT_EQ(slow.bytes.data(),pixels);
+                EXPECT_EQ(id,i); EXPECT_EQ(slow.frame_id,id);
+            }
+            if (i>2) {
+                EXPECT_EQ(status,FrameSubmitStatus::kReplacedPending);
+                EXPECT_EQ(displaced,i-1);
+            }
+        }
+    }
+    EXPECT_EQ(slot.dropped_frames(),60);
+    const auto retained=writer.bytes.data();
+    slot.Stop();
+    EXPECT_FALSE(slot.SubmitOwned(writer,33,status,error));
+    EXPECT_EQ(retained,writer.bytes.data());
+}
 
 TEST(LatestFrameSlot, CopiesCallerBufferBeforeReturning) {
     LatestFrameSlot slot;

@@ -242,16 +242,15 @@ void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
             info.stride_bytes>=uint64_t(info.width)*4&&info.rgba_bytes<=4096u*4096u*4u&&
             info.rgba_bytes>=uint64_t(info.stride_bytes)*info.height&&
             info.sequence<=uint64_t(std::numeric_limits<int64_t>::max())&&info.row_origin==HV_INPUT_ROW_TOP_LEFT;
+        const auto version=session->InputVersion();
+        bool allocation_failed=false;
         if(layout&&info.rgba_bytes>pixels_.size()) {
             // This ingestion owner alone owns pixels_. Allocate on first actual
             // geometry/growth, never under a Session admission/publication lock.
-            try{pixels_.resize(info.rgba_bytes);}catch(...){
-                SetError("Native source pixel allocation failed; original-size input is not resized as a fallback");
-                FailPreview("Original-size CPU input allocation failed");break;
-            }
+            try{pixels_.resize(info.rgba_bytes);}catch(...){allocation_failed=true;}
         }
         int copied=HV_INPUT_INVALID;
-        if(layout)copied=android_native_?api_.copy_native(handle_,native.slot,info.generation,info.sequence,pixels_.data(),static_cast<uint32_t>(pixels_.size())):
+        if(layout&&!allocation_failed)copied=android_native_?api_.copy_native(handle_,native.slot,info.generation,info.sequence,pixels_.data(),static_cast<uint32_t>(pixels_.size())):
             api_.copy(handle_,info.sequence,pixels_.data(),static_cast<uint32_t>(pixels_.size()),&info);
         if(android_native_) {
 #if !defined(_WIN32)
@@ -260,6 +259,10 @@ void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
             // CPU copy observed the producer fence and no consumer GPU work was submitted.
             const int released=api_.release_native(handle_,native.slot,native.frame.generation,native.frame.sequence);
             if(released!=HV_INPUT_OK){SetError("Native Input frame lease could not retire");break;}
+        }
+        if(allocation_failed){
+            SetError("Native source pixel allocation failed; original-size input is not resized as a fallback");
+            FailPreview("Original-size CPU input allocation failed");break;
         }
         after=info.sequence;
         if(copied==HV_INPUT_NO_FRAME){HV0_EVENT("copy_stale",hvstage0::Image(info.generation,info.sequence));continue;}
@@ -281,7 +284,22 @@ void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
         preview_.AdmitSourceGeneration(config_.source_id,info.generation,epoch);
         session->RecordSourceArrival(false);
         std::string error;
-        if(session->Submit(frame,envelope,error)) {
+        // Android capture has its own path. A Windows CPU preview still needs
+        // the borrowed pixels until PublishCpuPreview has completed.
+        const bool transfer=android_native_||!(config_.flags&HV_NATIVE_SOURCE_LIVE_PREVIEW);
+        bool accepted;
+        if(transfer){
+            FrameBuffer owned{frame.width,frame.height,frame.stride_bytes,frame.pixel_format,
+                              frame.frame_id,frame.timestamp_us,{}};
+            owned.bytes.swap(pixels_);
+            owned.bytes.resize(size_t(frame.stride_bytes)*frame.height);
+            accepted=session->SubmitOwned(owned,envelope,version,error);
+            pixels_.swap(owned.bytes);
+            if(!accepted&&session->InputVersion()!=version){
+                HV0_EVENT("input_stale",hvstage0::Identity(envelope));continue;
+            }
+        }else accepted=session->Submit(frame,envelope,error);
+        if(accepted) {
             frames_.fetch_add(1);generation_.store(info.generation);frame_id_.store(info.sequence);
             source_width_.store(android_native_?native.source_width:original?info.width:0);
             source_height_.store(android_native_?native.source_height:original?info.height:0);
