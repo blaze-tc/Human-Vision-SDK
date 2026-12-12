@@ -161,7 +161,8 @@ namespace HumanVisionAcceptance
                 return true;
 
             ReleaseOutput();
-            output = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32)
+            // Unity 6 URP 的 Render Graph 要求相机输出带深度附件，否则预览有画面但骨骼层无法绘制。
+            output = new RenderTexture(width, height, 16, RenderTextureFormat.ARGB32)
             {
                 name = "Live Skeleton Overlay",
                 wrapMode = TextureWrapMode.Clamp,
