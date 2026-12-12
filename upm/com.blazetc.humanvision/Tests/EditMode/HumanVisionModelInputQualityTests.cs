@@ -24,6 +24,31 @@ namespace HumanVision.Tests
         }
         [TearDown] public void Cleanup() { Directory.Delete(root, true); }
 
+        [Test] public void PreparedInstallationRefreshesArchiveTimestampsOnlyOnce()
+        {
+            var installer = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("HumanVision.Editor.HumanVisionModelInstaller")).First(t => t != null);
+            var install = installer.GetMethod("InstallIndex", BindingFlags.NonPublic | BindingFlags.Static);
+            var source = Directory.CreateDirectory(Path.Combine(root, "models")).FullName;
+            var target = Directory.CreateDirectory(Path.Combine(root, "installed")).FullName;
+            string name = "payload.bin", index = "index.json";
+            var epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            foreach (var contents in new[] { "abcd", "efgh" }) {
+                File.WriteAllText(Path.Combine(source, name), contents);
+                var entry = new Entry { path = name, sha256 = Hash(Path.Combine(source, name)) };
+                File.WriteAllText(Path.Combine(source, index), JsonUtility.ToJson(new Index { version = "v1", files = new[] { entry } }));
+                foreach (var f in new[] { name, index }) File.SetLastWriteTimeUtc(Path.Combine(source, f), epoch);
+                var args = new object[] { source, target, index };
+                Assert.AreEqual(true, install.Invoke(null, args));
+                foreach (var f in new[] { name, index }) {
+                    Assert.AreEqual(Hash(Path.Combine(source, f)), Hash(Path.Combine(target, f)));
+                    Assert.Greater(File.GetLastWriteTimeUtc(Path.Combine(target, f)), epoch);
+                    File.SetLastWriteTimeUtc(Path.Combine(target, f), epoch);
+                }
+                Assert.AreEqual(true, install.Invoke(null, args), "Repair prior installs that retained the archive epoch.");
+                Assert.AreEqual(false, install.Invoke(null, args), "An unchanged install must not invalidate the next incremental build.");
+            }
+        }
+
         [Test] public void PreparedInstallationNeverPublishesBadBytesAndReusesVerifiedMove()
         {
             string source = Path.Combine(root, "payload.partial"), target = Path.Combine(root, "payload");

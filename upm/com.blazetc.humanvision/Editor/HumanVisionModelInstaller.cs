@@ -62,15 +62,31 @@ namespace HumanVision.Editor
                 if (!File.Exists(source)) throw new BuildFailedException("HumanVision model missing: " + source);
                 byte[] verifiedText = null;
                 if (!string.Equals(Hash(source), entry.sha256, StringComparison.OrdinalIgnoreCase)) verifiedText = ReadVerifiedText(source, entry.sha256);
-                if (File.Exists(destination) && string.Equals(Hash(destination), entry.sha256, StringComparison.OrdinalIgnoreCase)) continue;
+                if (File.Exists(destination) && string.Equals(Hash(destination), entry.sha256, StringComparison.OrdinalIgnoreCase)) {
+                    changed |= RefreshInstallTime(destination, false);
+                    continue;
+                }
                 Directory.CreateDirectory(Path.GetDirectoryName(destination));
                 if (verifiedText == null) File.Copy(source, destination + ".tmp", true);
                 else File.WriteAllBytes(destination + ".tmp", verifiedText);
-                File.Copy(destination + ".tmp", destination, true); File.Delete(destination + ".tmp"); changed = true;
+                File.Copy(destination + ".tmp", destination, true);
+                File.Delete(destination + ".tmp");
+                changed |= RefreshInstallTime(destination, true);
             }
             string targetIndex = Path.Combine(target, indexName);
-            if (!File.Exists(targetIndex) || Hash(targetIndex) != Hash(indexPath)) { File.Copy(indexPath, targetIndex, true); changed = true; }
-            return changed;
+            bool replaceIndex = !File.Exists(targetIndex) || Hash(targetIndex) != Hash(indexPath);
+            if (replaceIndex) File.Copy(indexPath, targetIndex, true);
+            return RefreshInstallTime(targetIndex, replaceIndex) || changed;
+        }
+
+        // 可复现的 UPM 包把时间写成 Unix 纪元。直接继承时，Unity 增量构建可能沿用上次导出的文件。
+        // 只标记刚安装的文件，并一次性修复旧安装的纪元时间，避免每次进入 Play 都触发重新导入。
+        private static bool RefreshInstallTime(string path, bool installed)
+        {
+            if (!installed && File.GetLastWriteTimeUtc(path) > new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc))
+                return false;
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+            return true;
         }
         private static bool PreserveExplicitStage(string target)
         {
