@@ -56,6 +56,11 @@ namespace HumanVision
         public bool TryGetSourceProgress(out HumanVisionSourceProgress progress) {
             progress = default; return _session is HumanVisionRuntimeSession runtime && runtime.TryGetSourceProgress(out progress);
         }
+        internal bool TryGetAdmittedFrame(in HumanVisionSourceProgress source, out ulong sourceId, out ulong generation, out ulong frameId) {
+            sourceId = generation = frameId = 0;
+            return _session is HumanVisionRuntimeSession runtime &&
+                runtime.TryGetAdmittedFrame(Time.frameCount, in source, out sourceId, out generation, out frameId);
+        }
         internal int AttachLivePreview(ref RuntimeLiveConfigNative config, out RuntimeLiveBindingNative binding) {
             binding = default; return _session is HumanVisionRuntimeSession runtime ? runtime.AttachLivePreview(ref config, out binding) : RuntimeControlBindings.Unsupported;
         }
@@ -113,7 +118,10 @@ namespace HumanVision
 
             try
             {
-                if (_session.PollLatestResult())
+                var session = _session;
+                var runtime = session as HumanVisionRuntimeSession;
+                int frame = Time.frameCount;
+                if (runtime != null ? runtime.PollForManager(frame) : session.PollLatestResult())
                 {
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
                     using var traceEvent = new Stage0Diagnostics.Scope(4);
@@ -121,9 +129,12 @@ namespace HumanVision
                     ResultUpdated?.Invoke(_session.ResultSequence);
                 }
 
+                // 事件订阅方可以在回调中关闭或替换会话，不能复用旧轮询。
+                if (session != _session) return;
                 if (Time.unscaledTime >= _nextStatsRefreshTime)
                 {
-                    _session.RefreshStats();
+                    if (runtime != null) runtime.RefreshForManager(frame);
+                    else session.RefreshStats();
                     _nextStatsRefreshTime = Time.unscaledTime + statsRefreshSeconds;
                 }
             }

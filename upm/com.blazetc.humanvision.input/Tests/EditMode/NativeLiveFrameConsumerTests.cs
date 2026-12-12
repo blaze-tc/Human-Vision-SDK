@@ -23,9 +23,10 @@ private sealed class Backend:INativeLiveConsumerApi {
  internal readonly bool[] Held=new bool[3],Ready=new bool[3];internal readonly NativeLiveTextureFrame[] Frames=new NativeLiveTextureFrame[3];internal int next;
  internal readonly List<ulong> ReleasedSequences=new List<ulong>();
  public InputSourceState State=>InputSourceState.Streaming;public string LastError=>"";
- public bool TryGetGeometry(out NativeLiveGeometry g){g=new NativeLiveGeometry{Generation=Generation,SourceWidth=1920,SourceHeight=1080,Width=2,Height=2};return true;}
+ internal uint TargetWidth = 2;
+ public bool TryGetGeometry(out NativeLiveGeometry g){g=new NativeLiveGeometry{Generation=Generation,SourceWidth=1920,SourceHeight=1080,Width=TargetWidth,Height=2};return true;}
  public int BindTargets(IntPtr[] textures,uint width,uint height,ulong token){BindCount++;Target=token;Retiring=false;for(int i=0;i<3;i++)Ready[i]=false;return FailBind?-3:0;}
- internal void Produce(int count=1){for(int n=0;n<count;n++){SourceSequence++;if(Target==0||Retiring||Closed)continue;for(int k=0;k<3;k++){int i=(next+k)%3;if(Held[i])continue;Frames[i]=new NativeLiveTextureFrame{Sequence=SourceSequence,Generation=Generation,TargetGeneration=Target,Slot=(uint)i,Width=2,Height=2,SourceWidth=1920,SourceHeight=1080,ClockId=Clock,DecodedTimestampUs=(long)SourceSequence*100,PresentationTimestampUs=-1,RowOrigin=0,ColorSpace=Color};Ready[i]=true;next=(i+1)%3;break;}}}
+ internal void Produce(int count=1){for(int n=0;n<count;n++){SourceSequence++;if(Target==0||Retiring||Closed)continue;for(int k=0;k<3;k++){int i=(next+k)%3;if(Held[i])continue;Frames[i]=new NativeLiveTextureFrame{Sequence=SourceSequence,Generation=Generation,TargetGeneration=Target,Slot=(uint)i,Width=TargetWidth,Height=2,SourceWidth=1920,SourceHeight=1080,ClockId=Clock,DecodedTimestampUs=(long)SourceSequence*100,PresentationTimestampUs=-1,RowOrigin=0,ColorSpace=Color};Ready[i]=true;next=(i+1)%3;break;}}}
  public bool TryPoll(ulong after,out NativeLiveTextureFrame frame){frame=default;int pick=-1;for(int i=0;i<3;i++)if(Ready[i]&&!Held[i]&&Frames[i].Sequence>after&&(pick<0||Frames[i].Sequence>Frames[pick].Sequence))pick=i;if(pick<0)return false;frame=Frames[pick];Held[pick]=true;Ready[pick]=false;return true;}
  public int ReleaseSlot(uint slot,ulong token,ulong sequence){if(!Held[slot]||Frames[slot].TargetGeneration!=token||Frames[slot].Sequence!=sequence)return -1;Held[slot]=false;ReleasedSequences.Add(sequence);return 0;}
  public int RetireTargets(){Retiring=true;for(int i=0;i<3;i++)Ready[i]=false;return 0;}
@@ -54,6 +55,33 @@ private sealed class Backend:INativeLiveConsumerApi {
   consumer.SubmitSamplingFences();
  }
  private static void Check(bool value,string reason)=>Assert.That(value,Is.True,reason);
+ [Test] public void MetadataDoesNotBorrowAcrossPublicationResizeAndClose()
+ {
+  var backend = new Backend();
+  var fence = new Fence();
+  var consumer = Consumer(backend, fence);
+  Step(consumer);
+  Assert.False(consumer.TryGetLiveMetadata(out _, out _, out _));
+  Step(consumer);
+  for (int i = 0; i < 4; ++i) {
+   Assert.True(consumer.TryGetLiveMetadata(out int width, out int height, out ulong sequence));
+   Assert.AreEqual(2, width); Assert.AreEqual(2, height); Assert.AreEqual(1UL, sequence);
+  }
+  Step(consumer);
+  Assert.That(backend.ReleasedSequences, Does.Contain(1UL));
+  Assert.That(fence.Arms, Is.Zero);
+  backend.Generation++;
+  backend.TargetWidth = 4;
+  Step(consumer);
+  Assert.False(consumer.TryGetLiveMetadata(out _, out _, out _));
+  for (int i = 0; i < 5; ++i) Step(consumer);
+  Assert.True(consumer.TryGetLiveMetadata(out int resized, out _, out ulong next));
+  Assert.AreEqual(4, resized); Assert.That(next, Is.GreaterThan(1UL));
+  Assert.That(fence.Arms, Is.Zero);
+  consumer.Close();
+  Assert.False(consumer.TryGetLiveMetadata(out int w, out int h, out ulong seq));
+  Assert.AreEqual(0, w); Assert.AreEqual(0, h); Assert.AreEqual(0UL, seq);
+ }
  [Test] public void UnexposedColdStartDoesNotSubmitASamplingFence()
  {
   var backend = new Backend();

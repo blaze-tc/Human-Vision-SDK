@@ -12,6 +12,39 @@ namespace HumanVision.Tests
     {
         [Test]
         [Platform("Win")]
+        public void CompletedStartIsNotQueriedAgainAndCloseStillWins()
+        {
+            var root = Environment.GetEnvironmentVariable("HV_TEST_RUNTIME_ROOT");
+            if (string.IsNullOrEmpty(root)) Assert.Ignore("Set HV_TEST_RUNTIME_ROOT to run the CPU startup fixture.");
+            var control = new HumanVisionRuntimeControl(new HumanVisionConfig { RuntimeRoot = root, Profile = "cpu", MaxBodies = 1 });
+            try {
+                for (int i = 0; !control.PollStarted(out string error); ++i) {
+                    Assert.That(error, Is.Empty); Assert.Less(i, 2000); System.Threading.Thread.Sleep(5);
+                }
+                const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                var api = (RuntimeControlBindings)typeof(HumanVisionRuntimeControl).GetField("api", flags).GetValue(control);
+                var original = api.GetRequestStatus;
+                var field = typeof(RuntimeControlBindings).GetField("GetRequestStatus", flags);
+                int calls = 0;
+                int Count(IntPtr handle, ulong request, ref RuntimeRequestStatusNative status) {
+                    ++calls; return original(handle, request, ref status);
+                }
+                try {
+                    field.SetValue(api, new RuntimeControlBindings.StatusFn(Count));
+                    for (int i = 0; i < 4; ++i) Assert.True(control.PollStarted(out _));
+                    Assert.Zero(calls);
+                } finally { field.SetValue(api, original); }
+                control.RequestClose();
+                Assert.False(control.PollStarted(out _));
+            } finally {
+                control.RequestClose();
+                for (int i = 0; i < 1000 && !control.PollRetired(); ++i) System.Threading.Thread.Sleep(5);
+                Assert.True(control.Released);
+            }
+        }
+
+        [Test]
+        [Platform("Win")]
         public void ResetLookupKeepsFirstNewBody()
         {
             var root = Environment.GetEnvironmentVariable("HV_TEST_RUNTIME_ROOT");
@@ -129,7 +162,13 @@ namespace HumanVision.Tests
                 Accept(42);
                 long first = session.ResultSequence;
                 Assert.Greater(first, 0);
+                Assert.True(session.RefreshForManager(10), "First read of this frame.");
+                for (int i = 0; i < 3; ++i) Assert.False(session.RefreshForManager(10));
+                Assert.False(session.PollForManager(11), "No new body.");
+                Assert.False(session.RefreshForManager(11), "A successful poll already refreshed statistics.");
+                Assert.True(session.RefreshForManager(12), "Never reuse across frames.");
                 session.SetRegions(new[] { new Rect(0, 0, 1, 1) }, 1);
+                Assert.True(session.RefreshForManager(12), "Region changes invalidate even the current frame.");
                 Assert.Zero(session.BodyCount);
                 Assert.Zero(session.SampledCount);
                 Assert.Zero(session.SourceFrameId);
@@ -140,6 +179,11 @@ namespace HumanVision.Tests
                 Assert.Greater(session.ResultSequence, first);
                 Assert.False(session.PollLatestResult(), "Retry must not publish the same body again.");
                 Assert.AreEqual(43, session.SourceFrameId);
+                Assert.False(session.PollForManager(13));
+                Assert.False(session.RefreshForManager(13));
+                session.RequestClose();
+                Assert.False(session.PollForManager(13));
+                Assert.False(session.HasManagerStats(13), "Closing cannot reuse a prior poll.");
             }
             finally
             {
@@ -203,6 +247,71 @@ namespace HumanVision.Tests
                 Assert.AreEqual(2, Lookup(copy, 17, 17), "Evict the oldest header on wrap.");
             }
             finally { Marshal.FreeHGlobal(buffer); }
+        }
+
+        [Test]
+        public void AdmittedFrameRequiresMatchingStreamingSourceAndResultIdentity()
+        {
+            var source = new HumanVisionSourceProgress { SourceId = 9, Generation = 2, ConfigEpoch = 3, Streaming = true };
+            var identity = new RuntimeObservationHeaderNative { Size = 12952, FrameId = 41, SourceId = 9, Generation = 2, ConfigEpoch = 3 };
+            var stats = new RuntimeStatsV3Native { State = 2, SourceId = 9, Generation = 2, ConfigEpoch = 3,
+                FrameId = 55, NativeInputFrames = 42, Runtime = new RuntimeStatsV2Native { SourceFrameId = 41 } };
+            bool Matches() => HumanVisionRuntimeSession.CanReuseAdmission(stats, source, identity);
+            Assert.True(Matches());
+            Assert.True(HumanVisionRuntimeSession.CanReuseAdmission(stats, default, identity),
+                "A runtime without decoder progress can use its own validated admission.");
+            stats.State = 3; Assert.False(Matches()); stats.State = 2;
+            source.Streaming = false; Assert.False(Matches()); source.Streaming = true;
+            source.Generation++; Assert.False(Matches()); source.Generation--;
+            source.ConfigEpoch++; Assert.False(Matches()); source.ConfigEpoch--;
+            source.SourceId++; Assert.False(Matches()); source.SourceId--;
+            identity.FrameId++; Assert.False(Matches()); identity.FrameId--;
+            stats.Generation++; Assert.False(HumanVisionRuntimeSession.CanReuseAdmission(stats, default, identity));
+            stats.Generation--;
+            identity.Generation++; Assert.False(Matches()); identity.Generation--;
+            identity.ConfigEpoch++; Assert.False(Matches()); identity.ConfigEpoch--;
+            identity = default; Assert.False(Matches());
+            stats.Runtime.SourceFrameId = 0; Assert.True(Matches(), "First input may precede the first body.");
+            stats.NativeInputFrames = 0; Assert.False(Matches());
+        }
+
+        [Test]
+        public void BatchedIdentityKeepsUnconsumedHeadersAndBothCursors()
+        {
+            const int stride = 12952;
+            var buffer = Marshal.AllocHGlobal(stride * 4);
+            var copy = new ObservationIdentityReader();
+            var progress = new ObservationIdentityReader();
+            int calls = 0, transferred = 0;
+            int Read(IntPtr handle, ulong after, IntPtr target, uint capacity, ref RuntimeObservationReadNative read)
+            {
+                ++calls;
+                Assert.That(capacity, Is.InRange(1u, 4u));
+                for (uint i = 0; i < capacity && after < 64; ++i)
+                {
+                    ulong seq = ++after;
+                    var entry = new RuntimeObservationHeaderNative { Size = stride, Version = 1, Sequence = seq,
+                        SourceId = 7, Generation = seq < 4 ? 1UL : 2UL, ConfigEpoch = 1, RegionRevision = 1,
+                        Kind = seq == 2 ? 1u : 0u, FrameId = (long)seq, BodySequence = (long)seq };
+                    Marshal.StructureToPtr(entry, IntPtr.Add(target, (int)i * stride), false);
+                    ++read.Written; read.NextCursor = seq;
+                    transferred += stride;
+                }
+                return RuntimeControlBindings.Ok;
+            }
+            int Find(ObservationIdentityReader reader, long id) =>
+                reader.Find(Read, IntPtr.Zero, buffer, 1, id, id, 0, 0, 0, out _);
+            try {
+                Assert.AreEqual(0, Find(copy, 1));
+                Assert.AreEqual(0, Find(progress, 64));
+                Assert.AreEqual(0, Find(copy, 3), "Retain the body after an interleaved hand and before a generation change.");
+                Assert.AreEqual(0, Find(copy, 64));
+                Assert.AreEqual(32, calls, "Two independent readers, 16 calls each.");
+                Assert.AreEqual(128 * stride, transferred);
+                Assert.AreEqual(RuntimeControlBindings.NoData, Find(copy, 2));
+                Assert.AreEqual(RuntimeControlBindings.NoData, Find(copy, 3));
+                Assert.AreEqual(0, Find(progress, 64));
+            } finally { Marshal.FreeHGlobal(buffer); }
         }
 
         [Test]

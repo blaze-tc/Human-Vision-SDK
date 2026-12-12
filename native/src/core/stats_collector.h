@@ -55,14 +55,20 @@ public:
         std::uint32_t provenance = HV_CAPTURE_PROVENANCE_UNKNOWN) const;
 private:
     static constexpr std::size_t kWindow = 512;
+    // Each finite sample occurs once in both the FIFO and the sorted prefix.
+    // Snapshot readers only index the prefix, even when a sample is repeated.
+    struct PercentileWindow {
+        void Push(float value) noexcept;
+        float Quantile(float fraction) const noexcept;
+        std::array<float, kWindow> history{}, ordered{};
+        std::size_t next = 0, count = 0;
+    };
     mutable std::mutex mutex_;
     HV_RuntimeStatsV2 stats_{};
-    std::array<float,kWindow> ages_{}, pose_ages_{}, detector_ages_{}, pose_body_ms_{};
+    PercentileWindow ages_, pose_ages_, detector_ages_, pose_body_ms_;
     std::array<std::int64_t,kWindow> publication_times_{};
     std::array<std::int64_t,kWindow> sample_times_{};
-    std::size_t next_ = 0, count_ = 0, pose_next_ = 0, pose_count_ = 0,
-                detector_next_ = 0, detector_count_ = 0, pose_body_next_ = 0,
-                pose_body_count_ = 0, sample_next_ = 0, sample_count_ = 0;
+    std::size_t sample_next_ = 0, sample_count_ = 0;
     std::int64_t last_frame_ = 0, last_capture_ = 0;
     std::int64_t first_publication_ = 0, last_sample_ = 0, first_sample_ = 0;
 };

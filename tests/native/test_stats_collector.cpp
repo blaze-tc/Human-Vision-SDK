@@ -2,9 +2,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -94,6 +96,60 @@ TEST(StatsV2, EmptyFrameDoesNotAddPerBodyPoseTiming) {
     ASSERT_TRUE(stats.Publish(1,1,1000,6000,1,5.f));
     ASSERT_TRUE(stats.Publish(2,0,2000,7000,2,200.f));
     EXPECT_FLOAT_EQ(stats.Snapshot().pose_per_body_p95_ms,5.f);
+}
+
+TEST(StatsV2, ProgressWithoutRepeatedSortPreservesRollingPercentilesAndRates) {
+    humanvision::StatsCollectorV2 stats;
+    std::vector<float> all, pose, detector, per_person;
+    auto reference = [](const std::vector<float>& samples, float fraction) {
+        if (samples.empty()) return 0.0F;
+        auto size = std::min<std::size_t>(512, samples.size());
+        std::vector<float> sorted(samples.end() - size, samples.end());
+        std::sort(sorted.begin(), sorted.end());
+        return sorted[static_cast<std::size_t>(std::ceil(fraction * size)) - 1];
+    };
+    std::int64_t now = 1000;
+    for (int i = 0; i <= 1750; ++i) {
+        if (i > 0) {
+            if (i == 901) stats.BeginSourceEpoch();
+            const auto frame = i > 900 ? i - 900 : i;
+            const std::int64_t capture = i * 33000;
+            const int lag = (i * 131 % 73) * 200;
+            now = capture + lag;
+            const bool key = i % 3 == 0;
+            const unsigned bodies = i % 4;
+            const float cost = static_cast<float>(i * 13 % 83);
+            ASSERT_TRUE(stats.Publish(frame, bodies, capture, now, frame, cost, key));
+            stats.Sample(frame, now);
+            ASSERT_FALSE(stats.Publish(frame, bodies, capture, now, frame, cost, key));
+            all.push_back(lag / 1000.0F);
+            (key ? detector : pose).push_back(all.back());
+            if (bodies) per_person.push_back(cost / bodies);
+        }
+        const auto s = stats.Snapshot(now);
+        EXPECT_EQ(s.age_p50_ms, reference(all, .5F));
+        EXPECT_EQ(s.age_p95_ms, reference(all, .95F));
+        EXPECT_EQ(s.pose_age_p50_ms, reference(pose, .5F));
+        EXPECT_EQ(s.pose_age_p95_ms, reference(pose, .95F));
+        EXPECT_EQ(s.scheduled_detector_frame_age_p50_ms, reference(detector, .5F));
+        EXPECT_EQ(s.scheduled_detector_frame_age_p95_ms, reference(detector, .95F));
+        EXPECT_EQ(s.pose_per_body_p50_ms, reference(per_person, .5F));
+        EXPECT_EQ(s.pose_per_body_p95_ms, reference(per_person, .95F));
+        if (i == 0 || i == 32 || i == 512) {
+            for (int j = 0; j < 20000; ++j) {
+                const auto repeat = stats.Snapshot(now + j, HV_CAPTURE_PROVENANCE_SENSOR_VERIFIED);
+                ASSERT_EQ(repeat.age_p50_ms, s.age_p50_ms);
+                ASSERT_EQ(repeat.age_p95_ms, s.age_p95_ms);
+                if (i) ASSERT_EQ(repeat.sensor_capture_age_p95_ms, s.age_p95_ms);
+            }
+        }
+    }
+    EXPECT_GT(stats.Snapshot(now).fresh_observation_fps, 0);
+    EXPECT_GT(stats.Snapshot(now).output_sampling_fps, 0);
+    auto expired = stats.Snapshot(now + 10'000'001);
+    EXPECT_EQ(expired.fresh_observation_fps, 0);
+    EXPECT_EQ(expired.output_sampling_fps, 0);
+    EXPECT_EQ(expired.fresh_observation_frames, 1750);
 }
 
 TEST(StatsV2, CaptureProvenanceKeepsSensorAgeUnavailableUnlessVerified) {

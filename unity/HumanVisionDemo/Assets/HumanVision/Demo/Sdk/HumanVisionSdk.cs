@@ -514,30 +514,30 @@ namespace HumanVision
                 });
             } else if (retirement == null || retirement.Complete) State = discardCandidate ? HumanVisionSdkState.Stopped : HumanVisionSdkState.Preparing;
         }
+        private bool ObserveIndependentInput(double now)
+        {
+            if (!acceptResults || manager == null || !manager.UsesIndependentInput) return false;
+            bool streaming = manager.TryGetSourceProgress(out var decoder) && decoder.Streaming;
+            bool admitted = manager.TryGetAdmittedFrame(in decoder, out ulong id, out ulong generation, out ulong frame);
+            if (!streaming && !admitted) return false;
+            // 解码流可先于首个分析结果就绪，切源判断优先使用解码端的身份。
+            if (streaming) { id = decoder.SourceId; generation = decoder.Generation; }
+            if (sourceId != 0 && (sourceId != id || sourceGeneration != generation)) {
+                raw?.Clear(); sampled?.Clear(); minimumSequence = ResultSequence; ResetFrameRates(now);
+            }
+            sourceId = id; sourceGeneration = generation;
+            if (admitted) {
+                publicationRate.Observe(checked((long)frame));
+                analysisPublicationRate.Observe(checked((long)frame));
+            }
+            return true;
+        }
         private void Update()
         {
             double now = Time.realtimeSinceStartupAsDouble;
-            bool freshInput = false;
+            bool freshInput = ObserveIndependentInput(now);
             var separate = SeparateAnalysisSource;
-            if (acceptResults && manager != null && manager.UsesIndependentInput && manager.TryGetSourceProgress(out var sourceProgress) && sourceProgress.Streaming) {
-                freshInput = true;
-                if (sourceId != 0 && (sourceId != sourceProgress.SourceId || sourceGeneration != sourceProgress.Generation)) {
-                    raw?.Clear(); sampled?.Clear(); minimumSequence = ResultSequence; ResetFrameRates(now);
-                }
-                sourceId = sourceProgress.SourceId; sourceGeneration = sourceProgress.Generation;
-                // Preserve the legacy Unity-observed analysis-claim rate. True
-                // decode/live counters are exposed separately by SourceProgress.
-                if (manager.TryGetRuntimeProgress(out var admitted)) {
-                    publicationRate.Observe(checked((long)admitted.InputFrameId)); analysisPublicationRate.Observe(checked((long)admitted.InputFrameId));
-                }
-            } else if (acceptResults && manager != null && manager.UsesIndependentInput && manager.TryGetRuntimeProgress(out var progress) && progress.Streaming) {
-                freshInput = true;
-                if (sourceId != 0 && (sourceId != progress.SourceId || sourceGeneration != progress.Generation)) {
-                    raw?.Clear(); sampled?.Clear(); minimumSequence = ResultSequence; ResetFrameRates(now);
-                }
-                sourceId = progress.SourceId; sourceGeneration = progress.Generation;
-                publicationRate.Observe(checked((long)progress.InputFrameId)); analysisPublicationRate.Observe(checked((long)progress.InputFrameId));
-            } else if (acceptResults && source != null && source.State == InputSourceState.Streaming &&
+            if (!freshInput && acceptResults && source != null && source.State == InputSourceState.Streaming &&
                 TryGetRecognitionSourceFrame(-1, out var frame)) {
                 long inputNowUs = InputMonotonicClock.NowUs;
                 double validAgeUs = (active?.Recognition.MaximumResultAgeMilliseconds ?? 1000) * 1000d;
@@ -779,10 +779,16 @@ namespace HumanVision
             return IsRunning && bridge != null && bridge.TryGetMatchedAnalysisInputTiming(out inputFrameId,
                 out analysisPublishedUs, out analysisAcceptedUs, out previewPublishedUs);
         }
+        private Vector2Int GetColorImageSize()
+        {
+            if (source is HumanVisionNativeFrameSource native) return native.CurrentImageSize;
+            var texture = GetColorImageTex();
+            return texture == null ? default : new Vector2Int(texture.width, texture.height);
+        }
         /// <summary>当前实际图像宽度，尚无纹理为 0。</summary>
-        public int GetColorImageWidth() => GetColorImageTex() != null ? GetColorImageTex().width : 0;
+        public int GetColorImageWidth() => GetColorImageSize().x;
         /// <summary>当前实际图像高度，尚无纹理为 0。</summary>
-        public int GetColorImageHeight() => GetColorImageTex() != null ? GetColorImageTex().height : 0;
+        public int GetColorImageHeight() => GetColorImageSize().y;
         /// <summary>在识别启动前准备模型等级目录，不创建 Native 会话或打开输入。</summary>
         public IEnumerator PrepareInputQualities(string runtimeRoot = "")
         {

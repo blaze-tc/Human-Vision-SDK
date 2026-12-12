@@ -16,6 +16,7 @@ namespace HumanVision
         private HumanVisionRuntimeControl _control;
         private bool _closeRequested;
         private RuntimeObservationHeaderNative _identity;
+        private int? _refreshedFrame;
         private HumanVisionAndroidGpuFrameBridge _gpuBridge;
         private RenderTexture _gpuSourceTexture;
         private RuntimeStatsNative _native;
@@ -58,6 +59,34 @@ namespace HumanVision
             progress = default; if (_control == null || !_control.TryGetProgress(out progress)) return false;
             return true;
         }
+        // 仅供 SDK 内部输入计数使用，公开进度、结果年龄和身份查询仍即时读取。
+        internal static bool CanReuseAdmission(in RuntimeStatsV3Native stats, in HumanVisionSourceProgress source,
+            in RuntimeObservationHeaderNative result)
+        {
+            if (stats.State != 2 || stats.NativeInputFrames == 0 || stats.SourceId == 0) return false;
+            // Windows 等未提供解码进度的输入仍可使用本次轮询的已接收帧号。
+            if (source.SourceId != 0 && (!source.Streaming || stats.SourceId != source.SourceId ||
+                stats.Generation != source.Generation || stats.ConfigEpoch != source.ConfigEpoch)) return false;
+            if (stats.Runtime.SourceFrameId == 0 && stats.Runtime.FreshObservationFrames == 0) return true;
+            return result.Size != 0 && result.FrameId == stats.Runtime.SourceFrameId &&
+                result.SourceId == stats.SourceId && result.Generation == stats.Generation && result.ConfigEpoch == stats.ConfigEpoch;
+        }
+        internal bool TryGetAdmittedFrame(int frame, in HumanVisionSourceProgress source,
+            out ulong sourceId, out ulong generation, out ulong frameId)
+        {
+            sourceId = generation = frameId = 0;
+            if (_control == null || _closeRequested) return false;
+            var stats = _control.LastStats;
+            if (HasManagerStats(frame) && CanReuseAdmission(in stats, in source, in _identity)) {
+                sourceId = stats.SourceId; generation = stats.Generation; frameId = stats.FrameId;
+                return true;
+            }
+            if (!TryGetRuntimeProgress(out var progress) || !progress.Streaming) return false;
+            if (source.Streaming && (progress.SourceId != source.SourceId ||
+                progress.Generation != source.Generation || progress.ConfigEpoch != source.ConfigEpoch)) return false;
+            sourceId = progress.SourceId; generation = progress.Generation; frameId = progress.InputFrameId;
+            return true;
+        }
         internal ulong ResultSourceId => _identity.SourceId;
         internal ulong ResultGeneration => _identity.Generation;
         internal ulong ResultConfigEpoch => _identity.ConfigEpoch;
@@ -73,11 +102,13 @@ namespace HumanVision
         internal void RecordSourceArrival(bool rateLimited)
         {
             if (_control != null) return;
+            _refreshedFrame = null;
             Check(RuntimeBindings.HV_RuntimeRecordSourceFrameV2(_handle, rateLimited ? 1u : 0u), "source diagnostics");
         }
         internal void SetCaptureProvenance(uint provenance)
         {
             if (_control != null) return;
+            _refreshedFrame = null;
             Check(RuntimeBindings.HV_RuntimeSetCaptureProvenanceV2(_handle, provenance), "capture provenance");
         }
         internal bool UsesGpuFrames => _control == null && HumanVisionAndroidFrameRoute.UsesGpu(_config.Profile);
@@ -125,6 +156,7 @@ namespace HumanVision
             if (UsesGpuFrames) throw new InvalidOperationException("android-ncnn-vulkan accepts GPU textures only; CPU frame submission is disabled.");
             var frame = new HVVideoFrameNative { StructSize = NativeBindings.VideoFrameSize, Data = data, Width = width, Height = height,
                 StrideBytes = strideBytes, PixelFormat = (HVPixelFormat)format, FrameId = frameId, TimestampUs = timestampUs, DataBytes = bytes };
+            _refreshedFrame = null;
             if (_control != null) _control.Submit(ref frame); else Check(RuntimeBindings.HV_RuntimeSubmit(_handle, ref frame), "frame submission"); _submitted++; return true;
         }
         internal void BeginGpuSourceLease(RenderTexture texture)
@@ -149,11 +181,14 @@ namespace HumanVision
         {
             if (_gpuBridge == null) throw new InvalidOperationException("The selected Android runtime mode does not accept GPU frames.");
             bool accepted = _gpuBridge.Submit(texture, rotationDegrees, mirrored, frameId, timestampUs);
-            if (accepted) _submitted++;
+            if (accepted) { ++_submitted; _refreshedFrame = null; }
             return accepted;
         }
-        public bool PollLatestResult()
+        public bool PollLatestResult() => PollCore(null);
+        internal bool PollForManager(int frame) => PollCore(frame);
+        private bool PollCore(int? frame)
         {
+            _refreshedFrame = null;
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             using var tracePoll = new Stage0Diagnostics.Scope(2);
 #endif
@@ -183,7 +218,7 @@ namespace HumanVision
             if (_control != null) _control.Copy(sampleTimeUs, _buffer, 8, out count, ref sampledStats);
             else Check(RuntimeBindings.HV_RuntimeCopy(_handle, sampleTimeUs, _buffer, 8, out count, ref sampledStats), "sampled snapshot");
             SampledCount = (int)count; CopyBodies(SampledBodies, SampledCount, false);
-            RefreshStats();
+            RefreshStatsCore(frame);
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             if (_control != null && _identity.BodySequence > 0)
                 Stage0Diagnostics.Mark(12, 0, _identity.SourceId, _identity.Generation, _identity.FrameId,
@@ -213,6 +248,7 @@ namespace HumanVision
         {
             var native = new HVRectNative[regions.Length];
             for (int i = 0; i < regions.Length; i++) native[i] = new HVRectNative { X=regions[i].x,Y=regions[i].y,Width=regions[i].width,Height=regions[i].height };
+            _refreshedFrame = null;
             if (_control != null) _control.SetRegions(native, revision);
             else Check(RuntimeBindings.HV_RuntimeSetRegions(_handle, native, (uint)native.Length, revision), "region configuration");
             BodyCount = SampledCount = 0; _native.Revision = revision;
@@ -225,17 +261,23 @@ namespace HumanVision
             long timestampUs,HumanVisionAndroidFrameCopyFence fence) {
             if(_gpuBridge==null)throw new InvalidOperationException("The selected runtime does not accept GPU input.");
             bool accepted=_gpuBridge.SubmitCopy(preview,target,in frame,timestampUs,fence);
-            if(accepted)_submitted++;
+            if (accepted) { ++_submitted; _refreshedFrame = null; }
             return accepted;
         }
-        public void RefreshStats()
+        public void RefreshStats() => RefreshStatsCore(null);
+        internal bool HasManagerStats(int frame) => !_closeRequested && _refreshedFrame == frame &&
+            (_control == null || _control.LastStats.State == 2);
+        internal bool RefreshForManager(int frame) => !HasManagerStats(frame) && RefreshStatsCore(frame);
+        private bool RefreshStatsCore(int? frame)
         {
+            _refreshedFrame = null;
+            if (_closeRequested) return false;
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             using var traceRefresh = new Stage0Diagnostics.Scope(3);
 #endif
             long submitted = _submitted;
             if (_control != null) {
-                if (!_control.TryGetStats(out var stats)) return;
+                if (!_control.TryGetStats(out var stats)) return false;
                 _nativeV2 = stats.Runtime;
                 if (UsesIndependentInput) submitted = stats.NativeInputFrames > (ulong)long.MaxValue ? long.MaxValue : (long)stats.NativeInputFrames;
             } else
@@ -245,6 +287,8 @@ namespace HumanVision
             }
             Stats = new HumanVisionStats(0, _native.BodyFps, _native.PreprocessMs, _native.InferenceMs, _native.PostprocessMs,
                 _native.PreprocessMs + _native.InferenceMs + _native.PostprocessMs, submitted, _native.BodySequence, _native.Dropped);
+            if (_control == null || _control.LastStats.State == 2) _refreshedFrame = frame;
+            return true;
         }
         public void ReconfigureMaxBodies(int maxBodies)
         {
@@ -260,6 +304,7 @@ namespace HumanVision
             catch { RuntimeBindings.HV_RuntimeDestroy(replacement); throw; }
             try { _gpuBridge?.Dispose(); }
             catch { replacementBridge?.Dispose(); RuntimeBindings.HV_RuntimeDestroy(replacement); throw; }
+            _refreshedFrame = null;
             RuntimeBindings.HV_RuntimeDestroy(_handle); _handle = replacement; _config = updated;
             _gpuBridge = replacementBridge;
             _gpuSourceTexture = null;

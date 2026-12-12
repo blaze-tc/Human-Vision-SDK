@@ -16,17 +16,58 @@ namespace HumanVision.Tests
             }
             public INativeLiveConsumerApi CreateConsumer(RuntimeLiveBindingNative binding) { ++Creates; return this; }
             public bool TryGetSourceProgress(out HumanVisionSourceProgress progress) { progress = new HumanVisionSourceProgress { SourceId = 77, Generation = 1, Streaming = true, State = 2, DecodedFrames = 100 }; return true; }
-            public InputSourceState State => InputSourceState.Streaming;
+            internal bool WithImage;
+            internal ulong Target;
+            public InputSourceState State { get; set; } = InputSourceState.Streaming;
             public string LastError => "";
-            public bool TryGetGeometry(out NativeLiveGeometry geometry) { geometry = default; return false; }
-            public int BindTargets(System.IntPtr[] pointers,uint width,uint height,ulong generation) => 0;
-            public bool TryPoll(ulong after,out NativeLiveTextureFrame frame) { frame=default;return false; }
+            public bool TryGetGeometry(out NativeLiveGeometry geometry) {
+                geometry = new NativeLiveGeometry { Generation = 1, SourceWidth = 1920, SourceHeight = 1080, Width = 4, Height = 2 };
+                return WithImage;
+            }
+            public int BindTargets(System.IntPtr[] pointers,uint width,uint height,ulong generation) { Target = generation; return 0; }
+            public bool TryPoll(ulong after,out NativeLiveTextureFrame frame) {
+                frame = new NativeLiveTextureFrame { Generation = 1, TargetGeneration = Target, Sequence = 1, Slot = 0,
+                    Width = 4, Height = 2, SourceWidth = 1920, SourceHeight = 1080, ClockId = 42, DecodedTimestampUs = 100 };
+                return WithImage && after == 0;
+            }
             public int ReleaseSlot(uint slot,ulong generation,ulong sequence) => 0;
             public int RetireTargets() => 0;
             public bool TargetsRetired => true;
             public int Close() => 0;
             public bool TryRelease() => true;
             public void PumpRenderEvent() { }
+        }
+        [Test] public void MetadataDoesNotBorrowWhenSdkReadsPublishedDimensions() {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var go = new GameObject("live metadata");
+            go.SetActive(false);
+            var sdk = go.AddComponent<HumanVisionSdk>();
+            var source = go.AddComponent<HumanVisionNativeFrameSource>();
+            var provider = new Provider { BusyUntil = 0, WithImage = true };
+            try {
+                typeof(HumanVisionSdk).GetField("source", flags).SetValue(sdk, source);
+                source.ConfigureLive(provider, true, false, 0, 0);
+                Assert.That(sdk.GetColorImageWidth(), Is.Zero);
+                source.Tick();
+                var live = typeof(HumanVisionNativeFrameSource).GetField("live", flags).GetValue(source);
+                var slot = ((System.Array)live.GetType().GetField("slots", flags).GetValue(live)).GetValue(0);
+                var borrow = slot.GetType().GetField("Borrow", flags);
+                for (int i = 0; i < 4; ++i) {
+                    Assert.That(sdk.GetColorImageWidth(), Is.EqualTo(4));
+                    Assert.That(sdk.GetColorImageHeight(), Is.EqualTo(2));
+                }
+                Assert.That((ulong)borrow.GetValue(slot), Is.Zero);
+                provider.State = InputSourceState.Reconnecting;
+                Assert.That(sdk.GetColorImageWidth(), Is.Zero);
+                Assert.That(sdk.GetColorImageHeight(), Is.Zero);
+                provider.State = InputSourceState.Streaming;
+                Assert.That(sdk.GetColorImageTex(), Is.Not.Null);
+                Assert.That((ulong)borrow.GetValue(slot), Is.EqualTo(1UL));
+                typeof(HumanVisionSdk).GetProperty("State").SetValue(sdk, HumanVisionSdkState.Running);
+                Assert.That(sdk.TryGetInputFrame(-1, out var input), Is.True);
+                Assert.That(input.FrameId, Is.EqualTo(1));
+                Assert.That((ulong)borrow.GetValue(slot), Is.EqualTo(2UL));
+            } finally { source.Close(); source.Tick(); Object.DestroyImmediate(go); }
         }
         [Test] public void PreviewDisabledDoesNotAttachTheAndroidLiveBridge() {
             var go = new GameObject("independent analysis without preview");

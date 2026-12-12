@@ -54,6 +54,27 @@ HV_Stats StatsCollector::Snapshot(
     return result;
 }
 
+void StatsCollectorV2::PercentileWindow::Push(const float value) noexcept {
+    auto end = ordered.begin() + count;
+    if (count == kWindow) {
+        // Remove a single occurrence. All inputs were validated by Publish.
+        auto expired = std::lower_bound(ordered.begin(), end, history[next]);
+        std::move(expired + 1, end, expired);
+        --end;
+    } else {
+        ++count;
+    }
+    auto position = std::lower_bound(ordered.begin(), end, value);
+    std::move_backward(position, end, end + 1);
+    *position = value;
+    history[next] = value;
+    next = (next + 1) % kWindow;
+}
+
+float StatsCollectorV2::PercentileWindow::Quantile(const float fraction) const noexcept {
+    return count ? ordered[static_cast<std::size_t>(std::ceil(fraction * count)) - 1] : 0.0F;
+}
+
 bool StatsCollectorV2::CanPublish(const std::int64_t frame_id,const std::uint32_t body_count,
                                   const std::int64_t capture_us,const std::int64_t published_us,
                                   const std::int64_t pose_frame_id,const float pose_total_ms) const {
@@ -84,23 +105,11 @@ bool StatsCollectorV2::Publish(const std::int64_t frame_id, const std::uint32_t 
     stats_.publication_timestamp_us = published_us;
     ++stats_.fresh_observation_frames;
     const float age = static_cast<float>(published_us - capture_us) / 1000.0F;
-    ages_[next_] = age;
-    if (detector_keyframe) {
-        detector_ages_[detector_next_] = age;
-        detector_next_ = (detector_next_ + 1) % kWindow;
-        detector_count_ = std::min(detector_count_ + 1,kWindow);
-    } else {
-        pose_ages_[pose_next_] = age;
-        pose_next_ = (pose_next_ + 1) % kWindow;
-        pose_count_ = std::min(pose_count_ + 1,kWindow);
-    }
+    publication_times_[ages_.next] = published_us;
+    ages_.Push(age);
+    (detector_keyframe ? detector_ages_ : pose_ages_).Push(age);
     const auto divisor = posed_people ? posed_people : body_count;
-    if(divisor){pose_body_ms_[pose_body_next_] = pose_total_ms / divisor;
-        pose_body_next_=(pose_body_next_+1)%kWindow;
-        pose_body_count_=std::min(pose_body_count_+1,kWindow);}
-    publication_times_[next_] = published_us;
-    next_ = (next_ + 1) % kWindow;
-    count_ = std::min(count_ + 1, kWindow);
+    if (divisor) pose_body_ms_.Push(pose_total_ms / divisor);
     return true;
 }
 
@@ -133,26 +142,21 @@ HV_RuntimeStatsV2 StatsCollectorV2::Snapshot(std::int64_t now_us,
     result.capture_provenance=provenance;
     result.sensor_capture_age_p50_ms=std::numeric_limits<float>::quiet_NaN();
     result.sensor_capture_age_p95_ms=std::numeric_limits<float>::quiet_NaN();
-    if (count_) {
-        auto quantile = [](const std::array<float,kWindow>& values,std::size_t size, float fraction) {
-            std::array<float,kWindow> sorted{};
-            std::copy_n(values.begin(),size,sorted.begin());
-            std::sort(sorted.begin(),sorted.begin()+size);
-            return sorted[static_cast<std::size_t>(std::ceil(fraction*size))-1];
-        };
-        result.age_p50_ms = quantile(ages_,count_, .5F);
-        result.age_p95_ms = quantile(ages_,count_, .95F);
-        if(provenance==HV_CAPTURE_PROVENANCE_SENSOR_VERIFIED){
-            result.sensor_capture_age_p50_ms=result.age_p50_ms;
-            result.sensor_capture_age_p95_ms=result.age_p95_ms;}
-        if(pose_count_){result.pose_age_p50_ms=quantile(pose_ages_,pose_count_,.5F);
-            result.pose_age_p95_ms=quantile(pose_ages_,pose_count_,.95F);}
-        if(detector_count_){result.scheduled_detector_frame_age_p50_ms=quantile(detector_ages_,detector_count_,.5F);
-            result.scheduled_detector_frame_age_p95_ms=quantile(detector_ages_,detector_count_,.95F);}
-        if(pose_body_count_){result.pose_per_body_p50_ms=quantile(pose_body_ms_,pose_body_count_,.5F);
-            result.pose_per_body_p95_ms=quantile(pose_body_ms_,pose_body_count_,.95F);}
+    if (ages_.count) {
+        result.age_p50_ms = ages_.Quantile(.5F);
+        result.age_p95_ms = ages_.Quantile(.95F);
+        if (provenance == HV_CAPTURE_PROVENANCE_SENSOR_VERIFIED) {
+            result.sensor_capture_age_p50_ms = result.age_p50_ms;
+            result.sensor_capture_age_p95_ms = result.age_p95_ms;
+        }
+        result.pose_age_p50_ms = pose_ages_.Quantile(.5F);
+        result.pose_age_p95_ms = pose_ages_.Quantile(.95F);
+        result.scheduled_detector_frame_age_p50_ms = detector_ages_.Quantile(.5F);
+        result.scheduled_detector_frame_age_p95_ms = detector_ages_.Quantile(.95F);
+        result.pose_per_body_p50_ms = pose_body_ms_.Quantile(.5F);
+        result.pose_per_body_p95_ms = pose_body_ms_.Quantile(.95F);
         std::size_t current=0;std::int64_t first=0;
-        for(std::size_t i=0;i<count_;++i){const auto time=publication_times_[i];
+        for(std::size_t i=0;i<ages_.count;++i){const auto time=publication_times_[i];
             if(time>0&&time<=now_us&&now_us-time<=10'000'000){++current;first=first?std::min(first,time):time;}}
         if(current>1&&now_us>first)result.fresh_observation_fps=
             static_cast<float>(current-1)*1'000'000.0F/static_cast<float>(now_us-first);

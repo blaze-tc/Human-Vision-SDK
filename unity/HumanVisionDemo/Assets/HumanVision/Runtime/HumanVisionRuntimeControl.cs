@@ -10,6 +10,11 @@ namespace HumanVision
     internal sealed class ObservationIdentityReader
     {
         private const int Capacity = 64;
+        internal const int BatchSize = 4;
+        internal const int ObservationBytes = 88 + 8 * (72 + 32 * 48);
+        // 两个读者在 gate 内共用原生工作区，各自保留尚未消费的少量身份头。
+        private readonly RuntimeObservationHeaderNative[] pending = new RuntimeObservationHeaderNative[BatchSize];
+        private int pendingIndex, pendingCount;
         private readonly RuntimeObservationHeaderNative[] headers = new RuntimeObservationHeaderNative[Capacity];
         private ulong cursor;
         private int count;
@@ -19,6 +24,8 @@ namespace HumanVision
         {
             // 日志在同一控制器内单调递增，切区只使已有身份失效。
             count = 0;
+            if (pendingCount > pendingIndex) cursor = pending[pendingCount - 1].Sequence;
+            pendingIndex = pendingCount = 0;
         }
 
         private static bool Matches(in RuntimeObservationHeaderNative entry, long revision, long frame, long body,
@@ -29,7 +36,7 @@ namespace HumanVision
                 (source == 0 || (entry.SourceId == source && entry.Generation == generation && entry.ConfigEpoch == epoch));
         }
 
-        internal int Find(RuntimeControlBindings.ObservationsFn readOne, IntPtr controller, IntPtr buffer,
+        internal int Find(RuntimeControlBindings.ObservationsFn readBatch, IntPtr controller, IntPtr buffer,
             long revision, long frame, long body, ulong source, ulong generation, ulong epoch,
             out RuntimeObservationHeaderNative identity)
         {
@@ -43,32 +50,41 @@ namespace HumanVision
             }
             for (int i = 0; i < Capacity; ++i)
             {
-                var read = new RuntimeObservationReadNative { Size = (uint)Marshal.SizeOf<RuntimeObservationReadNative>(), Version = 1 };
+                if (pendingIndex == pendingCount)
+                {
+                    var read = new RuntimeObservationReadNative { Size = (uint)Marshal.SizeOf<RuntimeObservationReadNative>(), Version = 1 };
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
-                long started = Stage0Diagnostics.Mark(0);
+                    long started = Stage0Diagnostics.Mark(0);
 #endif
-                int status = readOne(controller, cursor, buffer, 1, ref read);
+                    int status = readBatch(controller, cursor, buffer, BatchSize, ref read);
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
-                Stage0Diagnostics.Mark(body == 0 ? 6 : 5, started, frame: frame, body: body,
-                    value: unchecked((long)read.LostCount), aux: read.Written);
+                    Stage0Diagnostics.Mark(body == 0 ? 6 : 5, started, frame: frame, body: body,
+                        value: unchecked((long)read.LostCount), aux: read.Written);
 #endif
-                // 错误也可能返回零条记录，先把原始错误交给控制器处理。
-                if (status != RuntimeControlBindings.Ok) return status;
-                if (read.Written == 0) break;
-                if (read.Written != 1 || read.NextCursor <= cursor)
-                    throw new InvalidOperationException("Invalid HumanVision observation cursor.");
-                var entry = Marshal.PtrToStructure<RuntimeObservationHeaderNative>(buffer);
-                if (entry.Sequence != read.NextCursor)
-                    throw new InvalidOperationException("HumanVision observation sequence differs from its cursor.");
+                    if (status != RuntimeControlBindings.Ok) return status;
+                    if (read.Written == 0) break;
+                    if (read.Written > BatchSize || read.NextCursor <= cursor || read.NextCursor - cursor < read.Written)
+                        throw new InvalidOperationException("Invalid HumanVision observation cursor.");
+                    for (int j = 0; j < read.Written; ++j)
+                    {
+                        var header = Marshal.PtrToStructure<RuntimeObservationHeaderNative>(IntPtr.Add(buffer, j * ObservationBytes));
+                        if (header.Sequence != read.NextCursor - read.Written + 1 + (ulong)j)
+                            throw new InvalidOperationException("HumanVision observation sequence differs from its cursor.");
+                        pending[j] = header;
+                    }
+                    Lost += read.LostCount;
+                    pendingCount = (int)read.Written;
+                    pendingIndex = 0;
+                }
+                var entry = pending[pendingIndex++];
                 if (count != 0)
                 {
                     ref readonly var last = ref headers[(int)(cursor % Capacity)];
-                    if (read.NextCursor != cursor + 1 || last.SourceId != entry.SourceId ||
+                    if (entry.Sequence != cursor + 1 || last.SourceId != entry.SourceId ||
                         last.Generation != entry.Generation || last.ConfigEpoch != entry.ConfigEpoch ||
-                        last.RegionRevision != entry.RegionRevision) Invalidate();
+                        last.RegionRevision != entry.RegionRevision) count = 0;
                 }
-                Lost += read.LostCount;
-                cursor = read.NextCursor;
+                cursor = entry.Sequence;
                 headers[(int)(cursor % Capacity)] = entry;
                 if (count < Capacity) ++count;
                 if (!Matches(entry, revision, frame, body, source, generation, epoch)) continue;
@@ -86,6 +102,7 @@ namespace HumanVision
         private readonly RuntimeControlBindings api;
         private IntPtr controller;
         private ulong startRequest;
+        private bool startSucceeded;
         private ulong pendingSnapshot;
         private bool closeRequested, released;
         private readonly int retirementSlot;
@@ -128,7 +145,7 @@ namespace HumanVision
                     Check(api.RequestSource(controller, ref native, out _), "native input binding");
                 }
                 Check(api.RequestStart(controller, out startRequest), "runtime start request");
-                observationBuffer = Marshal.AllocHGlobal(88 + 8 * (72 + 32 * 48));
+                observationBuffer = Marshal.AllocHGlobal(ObservationIdentityReader.BatchSize * ObservationIdentityReader.ObservationBytes);
             }
             catch {
                 if (controller != IntPtr.Zero) RequestClose();
@@ -159,9 +176,11 @@ namespace HumanVision
             lock (gate) {
                 error = LastError;
                 if (released || closeRequested) return false;
+                // 每个控制器只提交一次启动请求。成功是该请求的终态，运行状态仍由 Copy 和统计提供。
+                if (startSucceeded) { error = ""; return true; }
                 var status = new RuntimeRequestStatusNative { Size = (uint)Marshal.SizeOf<RuntimeRequestStatusNative>(), Version = 1 };
                 Check(api.GetRequestStatus(controller, startRequest, ref status), "runtime start status");
-                if (status.Status == 2) { error = ""; return true; }
+                if (status.Status == 2) { startSucceeded = true; error = ""; return true; }
                 if (status.Status >= 3) error = LastError = status.Error;
                 return false;
             }

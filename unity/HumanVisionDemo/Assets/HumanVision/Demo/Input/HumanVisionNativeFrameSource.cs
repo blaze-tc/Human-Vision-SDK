@@ -6,6 +6,20 @@ using UnityEngine;
 
 namespace HumanVision.Demo
 {
+    // 单独更新 SDK 时兼容旧 Input。配套 Input 的同名实例方法优先，不借用纹理。
+    internal static class LegacyLiveMetadata
+    {
+        internal static bool TryGetLiveMetadata(this NativeLiveFrameConsumer consumer,
+            out int width, out int height, out ulong sequence)
+        {
+            if (!consumer.TryGetLatestFrame(-1, out var frame)) {
+                width = height = 0; sequence = 0; return false;
+            }
+            width = frame.Width; height = frame.Height; sequence = (ulong)frame.FrameId;
+            return true;
+        }
+    }
+
     // The upload consumer only needs completed, caller-owned preview copies.
     internal interface INativePreviewReader
     {
@@ -103,6 +117,14 @@ namespace HumanVision.Demo
         }
         public string LastError => State == InputSourceState.Error ? reader?.Diagnostics ?? "" : "";
         public Texture CurrentTexture => realtime ? live?.CurrentTexture : !closed && latestSlot >= 0 ? slots[latestSlot].Texture : null;
+        internal Vector2Int CurrentImageSize {
+            get {
+                if (realtime) return live != null && live.TryGetLiveMetadata(out int w, out int h, out _)
+                    ? new Vector2Int(w, h) : default;
+                var texture = CurrentTexture;
+                return texture == null ? default : new Vector2Int(texture.width, texture.height);
+            }
+        }
         public void Open(HumanVisionSourceSettings settings)
         {
             if (manager == null || !manager.UsesIndependentInput || settings == null || settings.Kind != InputKind.Rtsp)

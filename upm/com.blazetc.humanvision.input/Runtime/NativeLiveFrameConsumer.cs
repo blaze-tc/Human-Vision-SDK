@@ -169,12 +169,25 @@ namespace HumanVision.Input
         internal bool Pending => !released || retirement.PendingResourceCount != 0;
         internal InputSourceState State => stopping ? (Pending ? InputSourceState.Closing : InputSourceState.Stopped) : api.State;
         internal string LastError => error.Length > 0 ? error : api.LastError;
+        private Slot VisibleSlot => stopping || failed || retiringTargets ||
+            api.State != InputSourceState.Streaming || latest < 0 ? null : slots[latest];
+
+        internal bool TryGetLiveMetadata(out int width, out int height, out ulong sequence)
+        {
+            // 只读已发布帧的尺寸与序号，不能把查询当成渲染器取图。
+            var slot = VisibleSlot;
+            if (slot == null) { width = height = 0; sequence = 0; return false; }
+            width = slot.Frame.Width;
+            height = slot.Frame.Height;
+            sequence = slot.Sequence;
+            return true;
+        }
         internal Texture CurrentTexture
         {
             get
             {
-                if (stopping || failed || retiringTargets || api.State != InputSourceState.Streaming || latest < 0) return null;
-                var slot = slots[latest];
+                var slot = VisibleSlot;
+                if (slot == null) return null;
                 Borrow(slot);
                 return slot.Texture;
             }
@@ -348,8 +361,9 @@ namespace HumanVision.Input
         }
         internal bool TryGetLatestFrame(long afterFrameId, out HumanVisionTextureFrame frame) {
             frame = default;
-            if (stopping || failed || retiringTargets || api.State != InputSourceState.Streaming || latest < 0 || slots[latest].Frame.FrameId <= afterFrameId) return false;
-            Borrow(slots[latest]); frame = slots[latest].Frame; return true;
+            var slot = VisibleSlot;
+            if (slot == null || slot.Frame.FrameId <= afterFrameId) return false;
+            Borrow(slot); frame = slot.Frame; return true;
         }
         internal bool TryGetMatchedFrame(long frameId, ulong id, ulong generation, out HumanVisionTextureFrame frame) {
             frame = default;
