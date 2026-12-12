@@ -5,10 +5,12 @@ namespace hvinput {
 // All methods run under the session lock. Keep acquired slots address-stable
 // through generation changes. Only the conversion worker owns Writing slots.
 class NativeOutputSlots {
-  enum class State { Free, Writing, Published, Leased };
+  enum class State { Free, Writing, Published, Leased, ReleasedWithReaders };
   struct Slot {
     State state{};
     uint64_t generation{}, sequence{};
+    uint32_t readers{};
+    bool revoked{};
   };
   std::array<Slot, 3> slots_{};
   int latest_ = -1;
@@ -70,10 +72,32 @@ public:
     return i < 3 && slots_[i].state == State::Leased &&
            slots_[i].generation == gen && slots_[i].sequence == seq;
   }
+  // A CPU reader outlives a racing lease release. The mapping is reusable
+  // only once both the lease and the last reader have retired.
+  bool Readable(unsigned i, uint64_t gen, uint64_t seq) const {
+    return Leased(i, gen, seq) && !slots_[i].revoked;
+  }
+  bool BeginRead(unsigned i, uint64_t gen, uint64_t seq) {
+    if (!Readable(i, gen, seq) || slots_[i].readers == UINT32_MAX) return false;
+    ++slots_[i].readers;
+    return true;
+  }
+  void EndRead(unsigned i) {
+    auto &s = slots_[i];
+    if (--s.readers == 0 && s.state == State::ReleasedWithReaders) s = {};
+  }
+  void RevokeReads() {
+    for (auto &s : slots_) if (s.state == State::Leased) s.revoked = true;
+  }
+  bool HasReaders() const {
+    for (const auto &s : slots_) if (s.readers) return true;
+    return false;
+  }
   bool Release(unsigned i, uint64_t gen, uint64_t seq) {
     if (!Leased(i, gen, seq))
       return false;
-    slots_[i] = {};
+    if (slots_[i].readers) slots_[i].state = State::ReleasedWithReaders;
+    else slots_[i] = {};
     return true;
   }
   bool Retired() const {

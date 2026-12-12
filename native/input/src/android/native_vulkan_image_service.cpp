@@ -3,6 +3,8 @@
 #include "input_internal.h"
 #include "native_capture_request.h"
 #include "native_output_slots.h"
+#include "native_vulkan_readback.h"
+#include <cstring>
 #include "native_live_contract.h"
 #include "native_vulkan_context.h"
 #include <utility>
@@ -201,12 +203,13 @@ void NativeVulkanImageService::DrainReader() {
   auto &s = *state_;
   std::unique_lock<std::mutex> lock(s.mutex);
   s.draining = true;
+  s.slots.RevokeReads();
   s.capture.Invalidate();
   s.slots.Invalidate();
   s.live_slots.Invalidate();s.live_available=false;
     if(s.pending.image)HV0_EVENT("pending_discard",hvstage0::Image(s.pending.generation,s.pending_sequence));
   s.pending.Reset();
-  s.changed.wait(lock, [&] { return !s.working; });
+  s.changed.wait(lock, [&] { return !s.working && !s.slots.HasReaders(); });
   s.gpu.cache.RemoveAll();
   s.gpu.cache.Collect();
   s.draining = false;
@@ -274,20 +277,7 @@ int NativeVulkanImageService::Acquire(uint64_t after,
 }
 int NativeVulkanImageService::Copy(uint32_t i, uint64_t gen, uint64_t seq,
                                    void *dst, uint32_t cap) {
-  auto &s = *state_;
-  HV0_LOCK(lock,s.mutex,"lock.image_copy");
-  if (!s.slots.Leased(i, gen, seq))
-    return HV_INPUT_NO_FRAME;
-  const auto &slot = s.gpu.slots[i];
-  if (!slot.mapped)
-    return HV_INPUT_INVALID;
-  const auto bytes = slot.frame.frame.rgba_bytes;
-  if (cap < bytes)
-    return HV_INPUT_BUFFER_TOO_SMALL;
-    HV0_SCOPE(copy,"readback_copy",hvstage0::Image(gen,seq,i));
-  std::memcpy(dst, slot.mapped, bytes);
-    HV0_EVENT("readback_bytes",hvstage0::Image(gen,seq,i),bytes);
-  return HV_INPUT_OK;
+  return CopyNativeReadback(*state_, i, gen, seq, dst, cap, std::memcpy);
 }
 int NativeVulkanImageService::RequestCapture(uint64_t &id) {
   auto &s = *state_;
