@@ -69,10 +69,13 @@ bool Session::SetDecoderState(uint32_t next) {
 void Session::Run() noexcept {
   while (!stop) {
     {
+#ifdef __ANDROID__
+      AndroidDecodedImage displaced;
+#endif
       std::lock_guard<std::mutex> lock(mutex);
       ++info.generation;
 #ifdef __ANDROID__
-      if(native_output)native_output->BeginGeneration(info.generation);
+      if(native_output)native_output->BeginGeneration(info.generation,displaced);
 #endif
       latest.clear();
       info.width = info.height = info.stride_bytes = info.rgba_bytes = 0;

@@ -228,9 +228,10 @@ void Session::Decode() {
           const DecodedFormat format{codec_crop.left,codec_crop.top,codec_crop.right,codec_crop.bottom,
             matrix,range,transfer,primaries,codec_crop_known};
           generation=native_surfaces.SetFormat(format);
+          AndroidDecodedImage displaced;
           std::lock_guard<std::mutex> lock(mutex);
           info.generation=generation;
-          if(native_output)native_output->BeginGeneration(generation);
+          if(native_output)native_output->BeginGeneration(generation,displaced);
         }
         AMediaFormat_delete(actual); continue;
       }

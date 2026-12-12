@@ -101,7 +101,35 @@ int ReleaseDuringUnlockedCopy(unsigned width, unsigned height) {
   return 0;
 }
 }
+// A released AImage can re-enter the driver. Progress must remain observable
+// while DrainReader still sees the active worker as the reader's owner.
+static int DecoderReturnDoesNotHoldPublicationLock() {
+  using namespace std::chrono_literals;
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool working=true;
+  std::promise<void> entered,resume;
+  bool guarded=false;
+  auto job=std::async(std::launch::async,[&] {
+    std::unique_lock<std::mutex> lock(mutex);
+    FinishNativeConversion(lock,changed,working,[&] {
+      entered.set_value();
+      resume.get_future().wait();
+    });
+    return lock.owns_lock() && !working;
+  });
+  const bool paused=entered.get_future().wait_for(2s)==std::future_status::ready;
+  {
+    std::unique_lock<std::mutex> query(mutex,std::try_to_lock);
+    guarded=query.owns_lock() && working;
+  }
+  resume.set_value();
+  CHECK(job.get());
+  CHECK(paused && guarded);
+  return 0;
+}
 int main() {
+  CHECK(DecoderReturnDoesNotHoldPublicationLock()==0);
   // RetireWithoutFenceProof: only an observed signal permits retirement.
   int calls=0;
   CHECK(WaitForNativeProof([&]{return ++calls==3?FencePoll::Signaled:FencePoll::Again;},4));

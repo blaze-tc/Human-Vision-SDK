@@ -82,7 +82,11 @@ struct NativeVulkanImageService::State {
             HV0_EVENT(reservation.analysis<0?"analysis_no_slot":"analysis_selected",hvstage0::Image(pending.generation,pending_sequence,reservation.analysis));
             if(config.enabled)HV0_EVENT(!live?"live_unavailable":reservation.live<0?"live_no_slot":"live_selected",hvstage0::Image(pending.generation,pending_sequence,reservation.live));
       if(config.enabled&&reservation.live<0)++live_dropped;
-      if(reservation.analysis<0&&reservation.live<0){pending.Reset();continue;}
+      if(reservation.analysis<0&&reservation.live<0){
+        active.TakeFrom(pending);
+        FinishNativeConversion(lock,changed,working,[&]{active.Reset();});
+        continue;
+      }
       active.TakeFrom(pending);const auto sequence=pending_sequence;
       working=true;
       const bool capture_requested=reservation.analysis>=0&&capture.Begin();
@@ -108,6 +112,15 @@ struct NativeVulkanImageService::State {
 #endif
         }
       }catch(...) {ok=false;gpu.error="exception during native Vulkan conversion";}
+      // Only the producer owns Writing slots. Resolve AHB metadata before
+      // taking the publication lock. Generation and revision are rechecked below.
+      if(ok&&!gpu.unfenced) {
+        if(reservation.analysis>=0)
+          Fill(gpu.slots[reservation.analysis],sequence,reservation.analysis,rotation,mirror);
+        if(live_index>=0)
+          Fill(gpu.live_slots[live_index],sequence,live_index,
+               config.rotation_degrees,config.mirror_x!=0,false);
+      }
       if(!ok)source.SetGpuError("native Vulkan image service",gpu.error.c_str());
       lock.lock();
       if(gpu.unfenced) {
@@ -121,8 +134,7 @@ struct NativeVulkanImageService::State {
         closing,draining,source.stop);
       if(reservation.analysis>=0) {
         if(current) {
-          Fill(gpu.slots[reservation.analysis],sequence,reservation.analysis,rotation,mirror);
-                if(slots.Publish(reservation.analysis,generation,sequence,true,true)) {
+          if(slots.Publish(reservation.analysis,generation,sequence,true,true)) {
                     ++analysis_published;
                     HV0_EVENT("analysis_published",hvstage0::Image(generation,sequence,reservation.analysis));
                 } else HV0_EVENT("analysis_rejected",hvstage0::Image(active.generation,sequence,reservation.analysis));
@@ -141,8 +153,6 @@ struct NativeVulkanImageService::State {
       }
       if(reservation.live>=0) {
         if(current&&live_prepared&&live_config.enabled&&revision==live_revision) {
-          Fill(gpu.live_slots[reservation.live],sequence,reservation.live,
-            config.rotation_degrees,config.mirror_x!=0,false);
           if(live_slots.Publish(reservation.live,generation,sequence,true,true)) {
             ++live_published;live_available=true;
                     HV0_EVENT("live_published",hvstage0::Image(generation,sequence,reservation.live));
@@ -152,12 +162,18 @@ struct NativeVulkanImageService::State {
                 live_slots.Discard(reservation.live);++live_dropped;
             }
       }
-      active.Reset();working=false;
       if(!ok)closing=true;
-      changed.notify_all();
+      FinishNativeConversion(lock,changed,working,[&]{
+        HV0_SCOPE(release,"decoded_return",hvstage0::Image(active.generation,sequence));
+        active.Reset();
+      });
     }
-        if(pending.image)HV0_EVENT("pending_discard",hvstage0::Image(pending.generation,pending_sequence));
-    pending.Reset();slots.Invalidate();live_slots.Invalidate();live_available=false;
+    if(pending.image) {
+      HV0_EVENT("pending_discard",hvstage0::Image(pending.generation,pending_sequence));
+      active.TakeFrom(pending);
+      FinishNativeConversion(lock,changed,working,[&]{active.Reset();});
+    }
+    slots.Invalidate();live_slots.Invalidate();live_available=false;
     done=true;changed.notify_all();
   }
 };
@@ -180,7 +196,7 @@ bool NativeVulkanImageService::Open(const HV_InputNativeOptionsV1 &config,
   s.worker = std::thread(&State::Run, &s);
   return true;
 }
-void NativeVulkanImageService::BeginGeneration(uint64_t generation) {
+void NativeVulkanImageService::BeginGeneration(uint64_t generation,AndroidDecodedImage& displaced) {
   auto &s=*state_;
   std::lock_guard<std::mutex> lock(s.mutex);
   if(generation<=s.generation)return;
@@ -188,10 +204,16 @@ void NativeVulkanImageService::BeginGeneration(uint64_t generation) {
   s.slots.RevokeReads();s.slots.Invalidate();s.live_slots.Invalidate();
   s.live_available=false;s.capture.Invalidate();
   s.crop_width=s.crop_height=s.source_width=s.source_height=0;
-  s.pending.Reset();s.changed.notify_all();
+  if(s.pending.image)HV0_EVENT("pending_discard",hvstage0::Image(s.pending.generation,s.pending_sequence));
+  displaced.TakeFrom(s.pending);
+  s.changed.notify_all();
 }
 void NativeVulkanImageService::Queue(AndroidDecodedImage &image) {
   auto &s = *state_;
+  // Queue and BeginGeneration run on the decoder thread, before its reader
+  // teardown. Destroy the displaced lease only after both publication locks.
+  AndroidDecodedImage displaced;
+  AHardwareBuffer_Desc descriptor{};AHardwareBuffer_describe(image.buffer,&descriptor);
   HV0_LOCK(lock,s.mutex,"lock.image_queue");
   if (s.closing || s.draining || s.source.stop)
     return;
@@ -203,13 +225,12 @@ void NativeVulkanImageService::Queue(AndroidDecodedImage &image) {
     s.live_slots.Invalidate();s.live_available=false;
     s.generation = image.generation;
   }
-  AHardwareBuffer_Desc descriptor{};AHardwareBuffer_describe(image.buffer,&descriptor);
   s.source_width=descriptor.width;s.source_height=descriptor.height;
   s.crop_width=uint32_t(image.crop_right-image.crop_left);
   s.crop_height=uint32_t(image.crop_bottom-image.crop_top);
     if(s.pending.image)HV0_EVENT("pending_replaced",hvstage0::Image(s.pending.generation,s.pending_sequence));
   if(s.pending.image&&s.live_config.enabled)++s.live_dropped;
-  s.pending.Reset();
+  displaced.TakeFrom(s.pending);
   s.pending.TakeFrom(image);
   s.pending_sequence = ++s.next_sequence;
     HV0_EVENT("image_queued",hvstage0::Image(s.generation,s.pending_sequence),s.pending.decoded_us,s.pending.pts_us);
@@ -228,10 +249,18 @@ void NativeVulkanImageService::DrainReader() {
   s.slots.Invalidate();
   s.live_slots.Invalidate();s.live_available=false;
     if(s.pending.image)HV0_EVENT("pending_discard",hvstage0::Image(s.pending.generation,s.pending_sequence));
-  s.pending.Reset();
+  AndroidDecodedImage discarded;
+  discarded.TakeFrom(s.pending);
+  lock.unlock();
+  discarded.Reset();
+  lock.lock();
   s.changed.wait(lock, [&] { return !s.working && !s.slots.HasReaders(); });
+  // No worker or queued image can use the cache while draining. The
+  // driver's destruction calls must not block LiveGeometry / FillProgress.
+  lock.unlock();
   s.gpu.cache.RemoveAll();
   s.gpu.cache.Collect();
+  lock.lock();
   s.draining = false;
 }
 void NativeVulkanImageService::Close() {
@@ -241,14 +270,13 @@ void NativeVulkanImageService::Close() {
   s.capture.Invalidate();
   s.slots.Invalidate();
   s.live_slots.Invalidate();s.live_available=false;
-    if(s.pending.image)HV0_EVENT("pending_discard",hvstage0::Image(s.pending.generation,s.pending_sequence));
-  s.pending.Reset();
+  // The worker or decoder returns any pending image before reader teardown.
   s.changed.notify_all();
 }
 bool NativeVulkanImageService::Retired() {
   auto &s = *state_;
   HV0_LOCK(lock,s.mutex,"lock.image_retired");
-  return s.done && !s.capture_copying && s.slots.Retired() && s.live_slots.Retired();
+  return s.done && !s.draining && !s.capture_copying && s.slots.Retired() && s.live_slots.Retired();
 }
 int NativeVulkanImageService::Device(HV_InputNativeDeviceV1 &d) {
   d = state_->gpu.identity;

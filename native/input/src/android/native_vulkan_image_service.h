@@ -14,7 +14,7 @@ public:
   explicit NativeVulkanImageService(Session &);
   ~NativeVulkanImageService();
   bool Open(const HV_InputNativeOptionsV1 &, std::string &error, bool readback_only=false);
-  void BeginGeneration(uint64_t);
+  void BeginGeneration(uint64_t, AndroidDecodedImage& displaced);
   void Queue(AndroidDecodedImage &);
   void Removed(AImageReader *, AHardwareBuffer *);
   void DrainReader();

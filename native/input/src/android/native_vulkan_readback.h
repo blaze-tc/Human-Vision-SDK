@@ -1,8 +1,23 @@
 #pragma once
 #include "../../include/humanvision_input.h"
 #include "../../../diagnostics/stage0_trace.h"
+#include <condition_variable>
 #include <mutex>
 namespace hvinput {
+// Readers may see the publication while the worker returns the AImage.
+// Keep the reader pinned until the driver finishes the release.
+template <class Release>
+void FinishNativeConversion(std::unique_lock<std::mutex>& lock,
+                            std::condition_variable& changed,bool& working,Release release) {
+  working=true;
+  lock.unlock();
+  changed.notify_all();
+  release();
+  lock.lock();
+  working=false;
+  changed.notify_all();
+}
+
 template <class State,class Copy>
 int CopyNativeReadback(State& s,uint32_t i,uint64_t gen,uint64_t seq,
                        void* dst,uint32_t cap,Copy copy) {
