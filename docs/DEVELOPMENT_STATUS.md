@@ -1,3 +1,43 @@
+## 2026-12-13 阶段 6 · Unity 6.7、Android 运行数据及骨骼相机
+
+候选源代码 `f6fe964`，SDK `0.4.3-integration.6`，Input `0.1.3-integration.6`。仅本机评估。稳定 main、公共 C ABI、识别模型、分析档位及图像与姿态配对语义保持不变。
+
+- Android 的模型摘要校验移到后台。复用已验证内容前检查预期哈希和 ARM64 文件身份、长度及纳秒级修改和状态变更时间。文件身份不可用时重新验证。张量的有限值检查采用 ARM64 NEON，仍拒绝非有限值。
+- Unity 6 使用对应 API，原生模型使用 UPM 的 `RuntimeData~` 避免 ONNX 被托管导入器接管。修正安装时间戳，防止确定性压缩包的纪元时间导致增量构建保留上版索引。Unity 6 生成的权限库保留命名空间和权限，同时移除重复的包名声明，Android 库基线对齐 API 26。
+- 分开验证手机 CPU/Vulkan 与 RK3588 双加速包。手机包 55 项索引，不含 RKNN。板端包 74 项，含三档 RKNN 模型和独立的候选模型。Android SDK、Input 和 FFmpeg 按 16 KB 对齐重建。RKNN 运行库仍受厂商二进制限制，不将手机的检查结果外推到板端。
+- 设备半屏和骨骼空白分别验证。横屏 Vulkan 在渲染比例 1 下只显示右侧，保持 integration.4 的 65 项模型和插件校验结果相同，关闭测试工程的 Vulkan 旋转预处理后恢复完整画面。Android 还记录了 55 组深度附件及 RenderPass 错误。只为实时骨骼相机添加 16 位深度，保留目标复用和预览尺寸。新增相机测试先在原实现报错，再验证 4K 到 1080p、相同尺寸复用、切换竖屏及有效深度。
+- 在真实工程按 UPM 流程安装 Input、SDK、Packaged Models 和 Runtime Prefab Acceptance。导入检查 68 + 311 项、运行资源 57 项、样例 51 项、缺失脚本 0、缩放手柄 8。Unity 6000.7.0f1、URP 17.7.0。DirectML 中档四人画面可见 96 个点和 92 条线，高档也启用带深度的相机输出。6 个程序集以 Unity 实际响应文件和警告级别 4 复查，编译警告从 10 条降至 0 条。Unity 自带 Inference 的着色器警告另记。
+- 本地数据位于 `E:/Project/Human Vision SDK/.codex/rk3588-integration/stage6`。不保留虚拟盘映射。工程位于 `E:/UnityProject/Human-Vision-SDK-Test`。独立副本构建与多编辑器并行曾使系统可提交内存接近耗尽，编辑器在包管理器分配内存处崩溃。停止副本构建后恢复，复核导入的原始文件。正式验收改为从实际工程执行 Unity 自带的 File → Build And Run，使用工程的 Player Settings、启用场景及 Android 平台配置，包名 `com.yuexinhuyu.HumanVisionSDKTest`。
+
+本次在候选代码目录执行以下命令。构建脚本、运行数据和测试 XML 位于本机项目缓存，导入脚本只用于本次受控安装。
+
+```powershell
+$s = 'E:/Project/Human Vision SDK/.codex/rk3588-integration/stage6'
+pwsh -NoProfile -File "$s/native.ps1"
+pwsh -NoProfile -File "$s/page16/rebuild.ps1"
+pwsh -NoProfile -File "$s/stamp2.ps1"
+pwsh -NoProfile -File "$s/target-check.ps1" camera-green
+py -3 -B tools/package/test_unity_runtime_payload.py
+py -3 -B tools/package/test_windows_yolo_release.py
+py -3 -B tools/maintenance/check_architecture_boundaries.py
+py -3 -B tools/maintenance/generate_component_catalog.py --check
+py -3 -B "$s/package6.py"
+py -3 -B "$s/package6.py" board
+py -3 -B "$s/installed6.py"
+py -3 -B "$s/checkactual.py" installed6warn
+```
+
+Windows CTest 595/595，DirectML 2/2。无图形运行失败 2 项、跳过 29 项，启用 D3D11 后 Unity 2021.3 EditMode 212/212。相机测试从失败到通过。两组打包单测 3/3、1/1，架构、API 及组件目录检查通过。Android API 26 依赖检查和两个候选包内摘要检查通过。LE2120 每档 12 对张量检查微基准，低、中、高档逐对中位耗时降幅 41.6%、38.4%、39.0%，只适用于这一小段代码。CPU、Vulkan 研究配置没有获得足以更改默认配置的跨档收益。
+
+
+正式包由实际项目的 `File → Build And Run` 生成，构建与部署 954 秒。签名、65 项资源、插件及清单、14 个 ELF、APK ZIP 16 KB 对齐检查通过，安装后 base.apk 的摘要和输出文件一致。Windows PowerShell 复核使用 `pwsh -NoProfile -File "$s/real-check.ps1"`。APK SHA-256 为 `3caffe9efcfba40acf989f84fd73d7c47fd7b7aad9849cdbade67663da19cc5e`。
+
+LE2120，Android 14，4 KB 页。Exercise-11-2.mp4，RTSP TCP，4K 25 FPS，四区，骨骼与预览开启。通过正式 UI 操作，`py -3 -B "$s/device_live.py" measure M01` 及 `py -3 -B "$s/measure_app.py" H02` 采集真实 SurfaceView 呈现时间戳和应用日志。每轮稳定窗口约 28 秒，GPU 低、中、高档依次使用 L03、M01、H02，呈现 60.08、60.04、60.02 FPS，最大帧间隔 17.18、17.36、33.32 ms，超过 50 ms 共 0 帧。新结果各为 23.86、13.33、7.78 次/秒。三档截图均有实际四人彩色骨骼，旧的半屏与深度附件报错未复现。CPU 固定 512×288 在热状态 3 时仅以应用日志记录 12.10 次/秒，不参加呈现对比。详情见本机 `stage6/阶段6_Unity67与移动端实测.md`。
+
+剩余风险包括手动切换入口 `SelectCompute` 重新初始化和打开输入时的长帧。用 `py -3 -B "$s/switch_live.py" H05 638 505` 低切高最长 83.23 ms，随后 `py -3 -B "$s/switch_live.py" M06 397 502` 高切中最长 133.15 ms。后者出现在设备已报告热状态 3 的轮次。需分段追踪资源退役、图形线程、解码器重新打开和首帧发布。现有结果不能代表完整游戏、RK3588 NPU 或真实 16 KB 设备验收。未将本地包发布或合并到 main。
+
+高档复测 H05 和中档复测 M07 的结束热状态均为 3，最长呈现间隔分别为 17.34 和 17.31 ms，新结果分别为 7.50 和 12.88 次/秒，未并入上述主要窗口。
+
 ## 2026-12-12 Runtime Prefab Acceptance 区域交互与本地 UPM 验收
 
 在 `codex/rk3588-sdk-integration` 的 `9023e3c` 基础上修复 UPM 样例。8 个识别区域在场景内预置右下角手柄，按实际预览平面换算坐标。拖动仅更新显示，松手再校验并应用整份配置，支持取消、重叠回退和全屏。界面读取 SDK 版本。API、V1 ABI、模型及分析规格未改。
