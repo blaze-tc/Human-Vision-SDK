@@ -1,6 +1,6 @@
 # Runtime Prefab Acceptance
 
-配套 **Human Vision SDK 0.4.1 / Input 0.1.1**。在 Unity Package Manager 的 **Human Vision SDK → Samples** 导入 **Runtime Prefab Acceptance**，打开 `RuntimePrefabAcceptance.unity`。离线安装后，在 `Assets/HumanVision/Samples/RuntimePrefab` 打开同一场景。
+请使用同一套发行包中的 Human Vision SDK 和 Input。在 Unity Package Manager 的 **Human Vision SDK → Samples** 导入 **Runtime Prefab Acceptance**，打开 `RuntimePrefabAcceptance.unity`。离线安装后，在 `Assets/HumanVision/Samples/RuntimePrefab` 打开同一场景。
 
 ## 连接和使用
 
@@ -11,6 +11,12 @@
 5. 在左侧选择可用的 CPU、GPU、NPU 和模型档位。Android 构建使用 ARM64、IL2CPP、Vulkan，RTSP 构建将 Internet Access 设为 Require。RK3588 NPU 还需要配套的本地资源和双模式构建。以日志的实际后端、Profile 和输入状态为准。
 
 「识别与显示设置」可编辑人数、区域、置信度、结果时效、预览及 Unity 限帧。「一键测试」重新连接当前输入，等取得有效结果后记录 180 秒。结束时导出 JSONL，分别记录解码、预览、推理和有效骨骼。
+
+## 拖动识别区域
+
+在「识别与显示设置」中启用识别区域。直接拖动预览中的彩色框可以移动区域，拖动右下角的手柄可改变宽高。初始等分的区域已铺满画面，需要先缩小再移动。松手后一次应用，框重叠时会还原。按 Esc 取消本次拖动。全屏裁切挡住边角时先选择「恢复等比」。
+
+调整后打开「识别与显示设置」可核对坐标，使用保存功能保留设置。调整不会自动保存连接地址。人数上限变化时按新人数重新均分。
 
 ## 预览、点线与日志
 

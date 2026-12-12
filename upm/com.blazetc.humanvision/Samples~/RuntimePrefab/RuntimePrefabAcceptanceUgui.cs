@@ -137,6 +137,8 @@ namespace HumanVisionAcceptance
             normalPreviewOffsetMin = rightUi.offsetMin;
             normalPreviewOffsetMax = rightUi.offsetMax;
             cropButton.gameObject.SetActive(false);
+            versionLabel.text = "SDK  " + HumanVisionSdk.Version;
+            regionHint.text = RegionInstructions;
             acceptanceUiBound = true;
             return true;
         }
@@ -160,7 +162,7 @@ namespace HumanVisionAcceptance
             }
 
             if (previewViewport == null || sourceImage == null || sceneSkeletonImage == null ||
-                previewInfo == null || previewEmpty == null || regionPlane == null ||
+                previewInfo == null || previewEmpty == null || regionPlane == null || versionLabel == null || regionHint == null ||
                 regionViews == null || regionViews.Length != MaxCapacity ||
                 skeletonButton == null || skeletonCaption == null || fullscreenButton == null ||
                 fullscreenCaption == null || cropButton == null || cropCaption == null)
@@ -171,7 +173,7 @@ namespace HumanVisionAcceptance
 
             for (int i = 0; i < regionViews.Length; i++)
             {
-                if (regionViews[i] != null)
+                if (regionViews[i] != null && regionViews[i].GetComponent<RuntimePrefabRegionDrag>() != null)
                     continue;
 
                 Debug.LogError($"验收 Demo 的区域 {i + 1} 没有场景引用。", this);
@@ -353,18 +355,15 @@ namespace HumanVisionAcceptance
         private void RefreshRegionViews()
         {
             int count = recognition != null && recognition.UseRegions ? recognition.Regions.Length : 0;
+            if (regionHint.enabled != (count > 0)) regionHint.enabled = count > 0;
             for (int i = 0; i < regionViews.Length; i++)
             {
                 bool visible = i < count;
                 if (regionViews[i].gameObject.activeSelf != visible)
                     regionViews[i].gameObject.SetActive(visible);
-                if (!visible || displayedRegions[i] == recognition.Regions[i])
-                    continue;
-
-                Rect region = recognition.Regions[i];
-                displayedRegions[i] = region;
-                Place(regionViews[i], new Vector2(region.xMin, 1f - region.yMax),
-                    new Vector2(region.xMax, 1f - region.yMin), Vector2.zero, Vector2.zero);
+                if (!visible || displayedRegions[i] == recognition.Regions[i] ||
+                    (editingRegion != null && editingRegion.transform == regionViews[i])) continue;
+                DrawRegion(i, recognition.Regions[i]);
             }
         }
 

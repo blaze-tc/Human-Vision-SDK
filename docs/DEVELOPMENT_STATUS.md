@@ -1,3 +1,22 @@
+## 2026-12-12 Runtime Prefab Acceptance 区域交互与本地 UPM 验收
+
+在 `codex/rk3588-sdk-integration` 的 `9023e3c` 基础上修复 UPM 样例。8 个识别区域在场景内预置右下角手柄，按实际预览平面换算坐标。拖动仅更新显示，松手再校验并应用整份配置，支持取消、重叠回退和全屏。界面读取 SDK 版本。API、V1 ABI、模型及分析规格未改。
+
+- 旧工程 `E:/UnityProject/Human-Vision-SDK-Test` 的基线为 SDK 0.4.1-local-android 和 Input 0.1.1。先采集旧版，再校验备份、移出指定旧资源，按 UPM 本地压缩包流程先安装 Input 0.1.3-integration.1，再安装 SDK 0.4.3-integration.1，随后通过 Package Manager 的 Sample.Import 导入 Runtime Prefab Acceptance。两个版本号仅供本地验收。未发布。
+- `CheckAcceptance` 修复前 0/8，场景写入后 8/8。Play 中使用 EventSystem 验证缩放、移动、松手前不提交、回退、取消、数值同步与全屏边界，连接不重启。去除临时采样包后重启，用场景输入弹窗连接本地 RTSP，高档 DirectML 收到新预览与骨骼。安装包文件核验 Input 68、SDK 332，运行时 76、示例 51。Windows 专项测试 2/2，Android API 26 与 Windows 依赖核验通过。
+- Unity 2021.3.45f1 Windows Editor，RTX 2060，1920×1080，目标 60 FPS。Exercise-11-2.mp4，RTSP TCP 4K 预览，4 区，骨骼开启。每版按中、高、高、中各轮预热 5 秒、采集 25 秒，共 11,586 帧。中档平均 57.387 → 58.647 FPS，P99 26.88 → 24.93 ms，超过 33.33 ms 的帧 6 → 2。高档 57.691 → 57.926 FPS，P99 26.27 → 27.22 ms，超过 33.33 ms 的帧 6 → 9。两档超过 50 ms 的帧各 1 → 0。高档尾部退化仍需跟踪，短测未对齐逐帧内容。无 RK3588、真机或宿主游戏验收结论。
+
+本机复查使用下列命令。首次检查的失败记录和场景生成后的通过记录分别保存在 `author-CheckAcceptance.log` 和 `author-BakeHandles.log`。打包时在隔离目录执行 `pwsh -NoProfile -File build.ps1` 和 `py -3 -B package.py`，保留原始包供测试工程解析。CSV 重算不需要重建包。
+
+```powershell
+$acceptance = 'E:/Project/Human Vision SDK/.codex/rk3588-integration/acceptance'
+py -3 -B "$acceptance/compare.py"
+py -3 -B "$acceptance/verify-installed.py" --final
+Set-Location -LiteralPath "$acceptance/../sdk"
+py -3 -B tools/maintenance/check_architecture_boundaries.py
+py -3 -B tools/maintenance/generate_component_catalog.py --check
+```
+
 ## 2026-12-12 阶段 0–5 集成审查 · 中高档 Unity 整屏顿挫
 
 基于阶段 5 的 `cae02b5`，本地独立分支 `codex/rk3588-sdk-integration`。沿用中档分析 640×360 / 模型 640×384 和高档分析 960×540 / 模型 960×576。V1 布局、识别阈值、公开查询语义、预览和拍照像素规格不变。未替换正式插件或客户包，未推送。
