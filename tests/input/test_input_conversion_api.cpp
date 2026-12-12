@@ -1,4 +1,6 @@
 #include "android/input_conversion_api.h"
+#include "android/native_transfer_policy.h"
+#include "android/native_vulkan_readback.h"
 // Defensive host tests execute the production loader with synthetic lookups.
 // No Vulkan driver is called; these do not reproduce RK3588 startup or reset.
 #include <cstdint>
@@ -45,6 +47,38 @@ struct Context {
 };
 void Run(const std::string& name) {
   InputConversionApi api;
+  if (name == "CachedMappingStillInvalidatesWhenRequired") {
+    constexpr auto visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    constexpr auto coherent = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    constexpr auto cached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    VkPhysicalDeviceMemoryProperties memory{};
+    memory.memoryTypeCount = 5;
+    memory.memoryTypes[0].propertyFlags = visible | coherent;
+    memory.memoryTypes[1].propertyFlags = cached;
+    memory.memoryTypes[2].propertyFlags = visible | cached;
+    memory.memoryTypes[3].propertyFlags = visible | cached | coherent;
+    memory.memoryTypes[4].propertyFlags = visible;
+    CHECK(hvinput::SelectReadbackTypes(memory, 31, false).selected == 0);
+    CHECK(hvinput::SelectReadbackTypes(memory, 31, true).selected == 3);
+    CHECK(hvinput::SelectReadbackTypes(memory, 3, true).selected == 0);
+    CHECK(hvinput::SelectReadbackTypes(memory, 2, true).selected == UINT32_MAX);
+    CHECK(hvinput::SelectReadbackTypes(memory, 16, true).selected == 4);
+    auto plan = hvinput::SelectReadbackTypes(memory, 7, true);
+    CHECK(plan.selected == 2 && plan.original == 0);
+    int waits = 0, invalidates = 0;
+    CHECK(hvinput::CompleteNativeReadback(plan.Coherent(memory), [&]{ ++waits; return true; },
+       [&]{ ++invalidates; return waits == 1; }) == hvinput::NativeReadbackProof::Visible);
+    CHECK(waits == 1 && invalidates == 1);
+    CHECK(plan.TryFallback(VK_ERROR_MEMORY_MAP_FAILED));
+    CHECK(plan.selected == 0 && plan.Coherent(memory));
+    CHECK(!plan.TryFallback(VK_ERROR_OUT_OF_HOST_MEMORY));
+    auto failure = hvinput::SelectReadbackTypes(memory, 31, true);
+    CHECK(!failure.TryFallback(VK_ERROR_DEVICE_LOST));
+    CHECK(failure.TryFallback(VK_ERROR_OUT_OF_DEVICE_MEMORY) && failure.selected == 0);
+    memory.memoryTypes[0].propertyFlags |= cached;
+    CHECK(hvinput::SelectReadbackTypes(memory, 31, true).selected == 0);
+    return;
+  }
   if (name == "NullDevice") {
     CHECK(!api.LoadFunctions(VK_NULL_HANDLE, Instance(), &InstanceProc));
     CHECK(instance_calls == 0 && device_calls == 0);

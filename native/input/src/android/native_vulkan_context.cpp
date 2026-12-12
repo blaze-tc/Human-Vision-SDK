@@ -2,6 +2,8 @@
 #include "../../../../native/diagnostics/stage0_trace.h"
 #include "decoded_ahb_properties.h"
 #include "native_vulkan_readback.h"
+#include "native_transfer_policy.h"
+#include <android/log.h>
 #include <algorithm>
 #include <cstdio>
 #include <dlfcn.h>
@@ -368,24 +370,45 @@ bool NativeVulkanContext::MakeStaging(NativeRgbaSlot &slot, uint32_t width,
     return false;
   VkMemoryRequirements req{};
   GetBufferMemoryRequirements(device, slot.staging, &req);
-  auto type =
-      MemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-  if (type == UINT32_MAX)
-    type = MemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-  if (type == UINT32_MAX)
+#if defined(HV_INPUT_PREFER_CACHED_READBACK)
+  const bool prefer_cached = &slot != &capture_.staging;
+#else
+  constexpr bool prefer_cached = false;
+#endif
+  auto types = SelectReadbackTypes(memory_, req.memoryTypeBits, prefer_cached);
+  if (types.original == UINT32_MAX)
     return Fail("no host-visible staging memory type");
-  slot.coherent = (memory_.memoryTypes[type].propertyFlags &
-                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
-  VkMemoryAllocateInfo mem{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr,
-                           req.size, type};
-  return Check(AllocateMemory(device, &mem, nullptr, &slot.staging_memory),
-               "allocate staging memory") &&
-         Check(BindBufferMemory(device, slot.staging, slot.staging_memory, 0),
-               "bind staging memory") &&
-         Check(MapMemory(device, slot.staging_memory, 0, VK_WHOLE_SIZE, 0,
-                         &slot.mapped),
-               "map staging buffer");
+  for (;;) {
+    VkMemoryAllocateInfo mem{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr,
+                             req.size, types.selected};
+    VkDeviceMemory allocation{};
+    void *mapped = nullptr;
+    auto result = AllocateMemory(device, &mem, nullptr, &allocation);
+    const char* stage = "allocate staging memory";
+    if (result == VK_SUCCESS) {
+      // Map before binding. If the mapping fails we still have an unbound
+      // buffer and can retry the original memory type without rebinding it.
+      stage = "map staging buffer";
+      result = MapMemory(device, allocation, 0, VK_WHOLE_SIZE, 0, &mapped);
+      if (result == VK_SUCCESS) {
+        slot.staging_memory = allocation;
+        slot.mapped = mapped;
+        slot.coherent = types.Coherent(memory_);
+        if (!Check(BindBufferMemory(device, slot.staging, allocation, 0), "bind staging memory"))
+          return false;
+#if defined(HV_INPUT_PREFER_CACHED_READBACK) || defined(HV_STAGE0_TRACE)
+        __android_log_print(ANDROID_LOG_INFO, "HVInput", "readback %ux%u allowed=%x original=%u selected=%u flags=%x",
+            width, height, req.memoryTypeBits, types.original, types.selected,
+            memory_.memoryTypes[types.selected].propertyFlags);
+#endif
+        return true;
+      }
+      FreeMemory(device, allocation, nullptr);
+    }
+    if (!types.TryFallback(result)) return Check(result, stage);
+    __android_log_print(ANDROID_LOG_WARN, "HVInput", "readback fallback to memory type %u after %d",
+                        types.original, int(result));
+  }
 }
 void NativeVulkanContext::DestroyStaging(NativeRgbaSlot &slot) {
   if (slot.mapped)
