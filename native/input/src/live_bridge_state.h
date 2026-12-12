@@ -4,6 +4,22 @@
 #include <cstdint>
 #include <mutex>
 namespace hvinput {
+// AccessQueue(flush=true) orders earlier sampling before a NEW copy on the
+// same queue. A copy already submitted cannot cover the current draw.
+template<class Copy,class Sample>
+inline bool SubmitLiveCommands(bool allow_pair,bool new_sampling,bool has_copy,
+                              const bool& inflight,const bool& unfenced,Copy copy,Sample sample){
+ if(allow_pair&&new_sampling&&has_copy&&!inflight&&!unfenced){
+  copy();
+  if(unfenced)return false; // Uncertain submission: retain leases without proof.
+  if(inflight)return true;
+  sample(); // Copy setup failed before submission. Fence the reads separately.
+  return false;
+ }
+ sample();
+ copy();
+ return false;
+}
 // Caller serializes every operation. This is the actual Unity-target lease and
 // callback ledger; producer completion never retires a consumer's sampling lease.
 class LiveBridgeState {

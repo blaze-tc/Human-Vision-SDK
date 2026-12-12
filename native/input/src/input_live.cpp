@@ -41,7 +41,7 @@ struct HV_InputLiveConsumerOpaque {
  VkCommandPool pool{};VkCommandBuffer command{};VkFence fence{};
  VkFence sampling_fence{};
  int sampling_fd=-1;
- bool sampling_inflight=false;
+ bool sampling_inflight=false,sampling_on_copy=false;
  UnityVulkanImage target_image{};
  HV_InputNativeFrameV1 active{};
  uint64_t device_epoch{};
@@ -151,6 +151,11 @@ void Complete(HV_InputLiveHandle h){
  if(result!=VK_SUCCESS){h->unfenced=true;Error(h,"Unity live copy fence failed; resources remain quarantined");return;}
     HV0_EVENT("live_copy_observed",hvstage0::Image(h->active.frame.generation,h->active.frame.sequence,h->target_slot,h->targets.target_generation),h->device_epoch);
  h->inflight=false;
+ if(h->sampling_on_copy){
+  h->sampling_on_copy=false;
+  SignalSampling(h,h->sampling_fd,kSamplingCompleted);
+  h->sampling_fd=-1;
+ }
  h->state.Finish(true);ReleaseActive(h);h->target_slot=-1;
 }
 // Called only while the captured Unity device epoch is current.
@@ -238,8 +243,12 @@ void UNITY_INTERFACE_API SubmitLive(int,void* data){
  hvinput::LiveDriverOperation operation(h->mutex,h->dispatch,h->state);
  if(!operation)return; // A queued submission excludes other render operations.
  auto device=hvinput::InputLiveDeviceLifetime().Acquire();
- SubmitSamplingOwned(h,device);
- SubmitLiveOwned(h,device);
+ if(!h->sampling_on_copy){
+  h->sampling_on_copy=hvinput::SubmitLiveCommands(HV_INPUT_PAIR_LIVE_FENCE,
+   h->sampling_fd>=0&&!h->sampling_inflight,h->active.hardware_buffer!=nullptr,
+   h->inflight,h->unfenced,[&]{SubmitLiveOwned(h,device);},[&]{SubmitSamplingOwned(h,device);});
+  if(h->sampling_on_copy)HV0_EVENT("live_sampling_paired");
+ }
  h->state.SubmissionFinished();
 }
 void HV_INPUT_CALL RenderLive(int event,void* data){

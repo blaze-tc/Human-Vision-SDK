@@ -49,7 +49,24 @@ static int NoNewImageStillRetires(){
  CHECK(s.Release(slot,1,1));s.Close();CHECK(!s.CanSkipPump(false,false)&&s.Retired());
  return 0;
 }
+// Only a copy submitted after the flushed Unity reads can cover sampling.
+static int PairedQueueFence() {
+ for(bool enabled:{false,true})for(bool earlier:{false,true})for(bool requested:{false,true}){
+  for(bool active:{false,true})for(int fault:{0,1,2}){
+   bool inflight=earlier,unknown=false;
+   int copies=0,aux=0;
+   const bool paired=hvinput::SubmitLiveCommands(enabled,requested,active,inflight,unknown,
+    [&]{if(!active||inflight)return;++copies;if(fault==2)unknown=true;else if(!fault)inflight=true;},
+    [&]{if(requested)++aux;});
+   CHECK(copies==int(active&&!earlier));
+   CHECK(paired==(enabled&&requested&&active&&!earlier&&!fault));
+   CHECK(aux==int(requested&&!paired&&!(enabled&&unknown)));
+  }
+ }
+ return 0;
+}
 int main(){
+ CHECK(PairedQueueFence()==0);
  CHECK(InlineAndDeferredSubmitVsStop()==0);
  CHECK(NoNewImageStillRetires()==0);
  hvinput::LiveDeviceLifetime device;
