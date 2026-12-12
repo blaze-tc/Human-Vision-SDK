@@ -1,4 +1,5 @@
 #include "input_internal.h"
+#include "../../../../native/diagnostics/stage0_trace.h"
 #include "android_input_gpu.h"
 #include "input_vulkan_private.h"
 #include "native_vulkan_image_service.h"
@@ -243,6 +244,7 @@ void Session::Decode() {
       const bool control_output=(output.flags&AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) ||
           ((output.flags&AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) && !output.size);
       const PacketStamp packet=native && !control_output?native_packets.Take(output.presentationTimeUs):PacketStamp{};
+            HV0_EVENT(control_output?"codec_control":"codec_video",hvstage0::Image(generation,0),dequeued_us,output.presentationTimeUs);
       if (control_output) {
         decode_timing.RecordSkippedOutput();
       } else {
@@ -299,6 +301,7 @@ void Session::Decode() {
       image.received_us=last_received_us.load(); // legacy demux activity
     }
     image.decoded_us=NowUs();
+        HV0_EVENT("image_acquired",hvstage0::Image(native?matched.generation:generation,0),image.decoded_us,image.pts_us);
     // The color converter is enabled in production too; it is not a diagnostic
     // mode flag. Only the private non-production gate retains every frame.
     image.log_frame_details=ShouldLogInputFrame(uint64_t(decoded)+1,!production);

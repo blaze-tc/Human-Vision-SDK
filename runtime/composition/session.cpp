@@ -1,4 +1,5 @@
 #include "composition/session.h"
+#include "../../native/diagnostics/stage0_trace.h"
 #include "composition/region_assignment.h"
 #include "services/region_mask.h"
 #include "plugins/pipeline/rtmo/rtmo_pipeline.h"
@@ -140,13 +141,21 @@ bool RuntimeSession::Submit(const HV_VideoFrame& frame,const FrameEnvelope& prod
  }
  auto envelope=producer;envelope.BindCopiedFrame(frame);
  {
-  std::lock_guard<std::mutex> lock(mutex_);
+  HV0_LOCK(lock,mutex_,"lock.session_submit");
   if(envelope.source_id==active_envelope_.source_id&&
      (envelope.generation<active_envelope_.generation||envelope.config_epoch<active_envelope_.config_epoch)){
    error="Frame envelope belongs to an expired source generation or configuration epoch";return false;
   }
   envelope.region_revision=revision_;
-  FrameSubmitStatus status;if(!input_.Submit(frame,envelope,status,error))return false;
+  FrameSubmitStatus status;
+#if defined(HV_STAGE0_TRACE)
+  FrameEnvelope displaced{};
+  if(!input_.Submit(frame,envelope,status,error,&displaced))return false;
+#else
+  if(!input_.Submit(frame,envelope,status,error))return false;
+#endif
+  HV0_EVENT("input_submit",hvstage0::Identity(envelope),frame.timestamp_us,frame.stride_bytes);
+  if(status==FrameSubmitStatus::kReplacedPending)HV0_EVENT("input_replaced",hvstage0::Identity(displaced));
   if(envelope.source_id!=active_envelope_.source_id||envelope.generation!=active_envelope_.generation||
      envelope.config_epoch!=active_envelope_.config_epoch){
    active_envelope_=envelope;regions_pending_=true;
@@ -260,7 +269,7 @@ void RuntimeSession::AcceptHandObservation(const RuntimeHost::Completion& comple
  }
 }
 BodySnapshot RuntimeSession::Copy(int64_t sample_time,HV_RuntimeStatsV1& stats){
- std::lock_guard<std::mutex> lock(mutex_);stats=stats_;stats.dropped_frames=input_.dropped_frames()+body_.DroppedFrames()+hand_.DroppedFrames();
+ HV0_LOCK(lock,mutex_,"lock.session_copy");stats=stats_;stats.dropped_frames=input_.dropped_frames()+body_.DroppedFrames()+hand_.DroppedFrames();
  if(regions_pending_)return {};
  if(sample_time)stats_v2_.Sample(stats_.source_frame_id);
  return gpu_?services_.Raw():(sample_time?services_.Sample(sample_time):services_.Raw());
@@ -270,7 +279,7 @@ void RuntimeSession::RecordSourceArrival(bool rate_limited) noexcept {
  if(rate_limited)source_rate_limited_drops_.fetch_add(1,std::memory_order_relaxed);
 }
 HV_RuntimeStatsV2 RuntimeSession::StatsV2(){
- std::lock_guard<std::mutex> lock(mutex_);auto result=stats_v2_.Snapshot(0,capture_provenance_.load(std::memory_order_relaxed));
+ HV0_LOCK(lock,mutex_,"lock.session_stats");auto result=stats_v2_.Snapshot(0,capture_provenance_.load(std::memory_order_relaxed));
  result.source_frames_seen=source_frames_seen_.load(std::memory_order_relaxed);
  result.source_rate_limited_drops=source_rate_limited_drops_.load(std::memory_order_relaxed);
  const auto now=std::chrono::duration_cast<std::chrono::microseconds>(
@@ -370,6 +379,14 @@ void RuntimeSession::PublishObservation(ObservationKind kind,const FrameEnvelope
  entry.published={now,1,FrameClockDomain::kRuntimeMonotonic,FrameTimeSource::kPublished,true};
  const auto snapshot=services_.Raw();entry.body_count=snapshot.count;entry.bodies=snapshot.bodies;
  journal_->Publish(entry);
+#if defined(HV_STAGE0_TRACE)
+ auto key=hvstage0::Identity(envelope);key.body=entry.body_sequence;key.hand=entry.hand_sequence;
+ HV0_EVENT(kind==ObservationKind::Body?"body_publish":"hand_publish",key,entry.body_count,stats_.source_timestamp_us);
+ if(kind==ObservationKind::Body)for(uint32_t i=0;i<entry.body_count;++i){
+    const auto& person=entry.bodies[i];
+    HV0_EVENT("track",key,person.track_id,person.region_index);
+ }
+#endif
 }
 void RuntimeSession::DrainCompletions(){
  {
@@ -387,7 +404,7 @@ void RuntimeSession::DrainCompletions(){
  }else{
   RuntimeHost::Completion completion;
   for(int i=0;i<3&&body_.TryTakeCompletion(completion);++i){
-   std::lock_guard<std::mutex> lock(mutex_);AcceptBodyObservation(completion);
+   HV0_LOCK(lock,mutex_,"lock.session_publish");AcceptBodyObservation(completion);
   }
   for(int i=0;i<3&&hand_.TryTakeCompletion(completion);++i){
    std::lock_guard<std::mutex> lock(mutex_);AcceptHandObservation(completion);
@@ -409,19 +426,31 @@ void RuntimeSession::Run(){
    if(closing_||gpu_||!input_.TryTake(frame,envelope))continue;
    std::array<HV_Rect,8> regions;uint32_t count;
    {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if(envelope.region_revision!=revision_)continue;
+    HV0_LOCK(lock,mutex_,"lock.session_take");
+    HV0_EVENT("input_taken",hvstage0::Identity(envelope));
+    if(envelope.region_revision!=revision_){HV0_EVENT("input_stale",hvstage0::Identity(envelope));continue;}
     regions=regions_;count=region_count_;
    }
    HV_VideoFrame source{sizeof(source),frame.width,frame.height,frame.stride_bytes,frame.pixel_format,frame.frame_id,frame.timestamp_us,frame.bytes.data(),int32_t(frame.bytes.size())};
    std::string error;
-   if(!MaskRegions(source,regions.data(),count,masked,error)){std::lock_guard<std::mutex> lock(mutex_);error_=error;++runtime_errors_;continue;}
+   // Admission is measured separately from the earlier input slot overwrite.
+   {HV0_SCOPE(maskTime,"mask",hvstage0::Identity(envelope));
+   if(!MaskRegions(source,regions.data(),count,masked,error)){HV0_EVENT("mask_failed",hvstage0::Identity(envelope));std::lock_guard<std::mutex> lock(mutex_);error_=error;++runtime_errors_;continue;}
+   }
    source.data=masked.bytes.data();
-   std::lock_guard<std::mutex> lock(mutex_);
+   HV0_LOCK(lock,mutex_,"lock.session_admit");
    if(closing_||envelope.region_revision!=revision_||envelope.source_id!=active_envelope_.source_id||
-      envelope.generation!=active_envelope_.generation||envelope.config_epoch!=active_envelope_.config_epoch)continue;
-   if(body_admission_.Admit(source.timestamp_us,profile_->body_fps)){
-    if(!body_.Submit(source,envelope,nullptr,0,error)){error_=error;++runtime_errors_;}
+      envelope.generation!=active_envelope_.generation||envelope.config_epoch!=active_envelope_.config_epoch){
+    HV0_EVENT("input_stale",hvstage0::Identity(envelope));continue;
+   }
+   const auto decision=body_admission_.Decide(source.timestamp_us,profile_->body_fps);
+   if(decision==FrameRateCredit::Decision::Accepted){
+    HV0_EVENT("admit",hvstage0::Identity(envelope));
+    if(!body_.Submit(source,envelope,nullptr,0,error)){
+     HV0_EVENT("submit_failed",hvstage0::Identity(envelope));error_=error;++runtime_errors_;
+    }
+   }else{
+    HV0_EVENT(decision==FrameRateCredit::Decision::RateLimited?"rate_skip":"invalid_time",hvstage0::Identity(envelope));
    }
    if(profile_->hands_enabled&&!hand_.Busy()){
     HV_RegionOfInterestV1 rois[2]{};auto size=services_.HandRequests(rois,2,source.timestamp_us,1000000/profile_->hand_fps);

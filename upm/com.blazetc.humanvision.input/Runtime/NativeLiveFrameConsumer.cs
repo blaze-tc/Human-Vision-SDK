@@ -96,6 +96,9 @@ namespace HumanVision.Input
             internal ulong Sequence, Token, TargetGeneration, Borrow;
             internal bool Destroy, SamplingComplete;
             internal SamplingTicket Submitted;
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            internal int Index;
+#endif
         }
 
         private readonly struct SamplingTicket
@@ -122,11 +125,36 @@ namespace HumanVision.Input
         private int latest = -1, protectedSlot = -1;
         private bool retiringTargets, closing, stopping, released, failed;
         private string error = "";
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+        [DllImport("humanvision_input", EntryPoint = "HV_Stage0Mark")]
+        private static extern long InputMark(int code, int unity, long begin, ulong source, ulong generation,
+            long frame, long body, long hand, long slot, ulong version, long value, long aux);
+        private static bool traceDisabled;
+        private static long Trace(int code, Slot slot = null, long begin = 0)
+        {
+            if (traceDisabled) return 0;
+            try
+            {
+                return InputMark(code, Time.frameCount, begin, slot?.Frame.SourceId ?? 0, slot?.Frame.Generation ?? 0,
+                    slot?.Frame.FrameId ?? 0, 0, 0, slot?.Index ?? -1, slot?.Borrow ?? 0,
+                    unchecked((long)(slot?.TargetGeneration ?? 0)), 0);
+            }
+            catch (Exception e)
+            {
+                traceDisabled = true;
+                Debug.LogError("HV stage 0 input trace unavailable. " + e.Message);
+                return 0;
+            }
+        }
+#endif
         internal NativeLiveFrameConsumer(INativeLiveConsumerApi backend, ulong sdkSourceId, bool previewEnabled, Func<ILiveSamplingFence> fenceFactory = null) {
             api = backend ?? throw new ArgumentNullException(nameof(backend));
             if (sdkSourceId == 0) throw new ArgumentOutOfRangeException(nameof(sdkSourceId));
             sourceId = sdkSourceId; enabled = previewEnabled;
             for (int i = 0; i < slots.Length; i++) slots[i] = new Slot();
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            for (int i = 0; i < slots.Length; i++) slots[i].Index = i;
+#endif
             registration = new InputRetirementRegistration(retirement, Progress, () => Pending);
             if (!enabled) return;
             if (fenceFactory != null) samplingFence = fenceFactory();
@@ -154,6 +182,9 @@ namespace HumanVision.Input
         internal uint SourceWidth => geometry.SourceWidth;
         internal uint SourceHeight => geometry.SourceHeight;
         internal void Tick() {
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            long traceStart = Trace(0);
+#endif
             retirement.Poll();
             try {
                 if (closing) { Progress(); return; }
@@ -175,6 +206,9 @@ namespace HumanVision.Input
                 // A broken optional preview never closes a healthy analysis source.
                 error = exception.Message; failed = true; BeginClose();
             }
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            finally { Trace(9, begin: traceStart); }
+#endif
         }
         private void Allocate(NativeLiveGeometry next) {
             if (next.Generation == 0 || next.Width == 0 || next.Height == 0 || next.Width > 4096 || next.Height > 4096)
@@ -220,6 +254,9 @@ namespace HumanVision.Input
                 frame.ColorSpace == 1 ? FrameColorSpace.Srgb : FrameColorSpace.Unknown, FrameTimestampKind.LocalDecode, slot.Token,
                 frame.DecodedTimestampUs, FrameClockDomain.SourceLocalMonotonic, frame.ClockId);
             latest = (int)frame.Slot; after = frame.Sequence;
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            Trace(10, slot);
+#endif
         }
         private bool CanRetire(int index)
         {
@@ -253,6 +290,11 @@ namespace HumanVision.Input
                 needed |= submit;
             }
             if (needed) samplingPending = samplingFence.TrySubmit();
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            if (samplingPending)
+                foreach (var slot in slots)
+                    if (slot.Submitted.Matches(slot)) Trace(14, slot);
+#endif
         }
 
         private void PollSamplingFence()
@@ -263,7 +305,13 @@ namespace HumanVision.Input
             samplingPending = false;
             if (result != LiveSamplingResult.Complete) return;
             foreach (var slot in slots)
-                if (slot.Submitted.Matches(slot)) slot.SamplingComplete = true;
+                if (slot.Submitted.Matches(slot))
+                {
+                    slot.SamplingComplete = true;
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+                    Trace(8, slot);
+#endif
+                }
         }
 
         private void PumpNativeFrames()
@@ -294,6 +342,9 @@ namespace HumanVision.Input
         {
             ++slot.Borrow;
             slot.SamplingComplete = false;
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            Trace(7, slot);
+#endif
         }
         internal bool TryGetLatestFrame(long afterFrameId, out HumanVisionTextureFrame frame) {
             frame = default;

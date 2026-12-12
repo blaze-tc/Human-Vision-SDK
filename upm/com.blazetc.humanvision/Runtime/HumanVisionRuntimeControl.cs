@@ -181,7 +181,14 @@ namespace HumanVision
             if (identity.Kind == 0 && identity.Size != 0 && identity.FrameId == frameId && (sequence == 0 || identity.BodySequence == sequence)) return true;
             for (int i = 0; i < 64; i++) {
                 var read = new RuntimeObservationReadNative { Size = (uint)Marshal.SizeOf<RuntimeObservationReadNative>(), Version = 1 };
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+                long started = Stage0Diagnostics.Mark(0);
+#endif
                 int result = api.ReadObservations(controller, cursor, observationBuffer, 1, ref read);
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+                Stage0Diagnostics.Mark(sequence == 0 ? 6 : 5, started, frame: frameId, body: sequence,
+                    value: unchecked((long)read.LostCount), aux: read.Written);
+#endif
                 if (result == RuntimeControlBindings.NoData || read.Written == 0) break;
                 Check(result, "canonical identity journal"); cursor = read.NextCursor;
                 var entry = Marshal.PtrToStructure<RuntimeObservationHeaderNative>(observationBuffer);

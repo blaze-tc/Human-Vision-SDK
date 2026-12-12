@@ -1,3 +1,34 @@
+## 2026-12-12 RK3588 中档阶段 0 · 本地验证通过，设备基线待核验
+
+依据 [分阶段方案](superpowers/plans/2026-12-12-rk3588-npu-medium-sdk-optimization-and-repair.md) 的 T01–T03。在 `codex/rk3588-sdk-p0` 从 `567a77c` 隔离验证。保留 0.4.2 / Input 0.1.2 正式包、V1 布局、限频策略、同帧语义及既有锁和 GPU 完成条件。未发布。
+
+- T01 提供 AAR、拆分 APK、模型、配置、托管缓存及资源索引核对。历史候选五项哈希一致。改动前的 SDK 85 个、Input 23 个运行时 C# 文件与游戏缓存按 BOM 和换行归一后逐文件一致。AAR 的 45 个 Runtime 资源中只有 `index.json` 的字节不同。游戏索引 74 行完整包含包内 43 行。配置为 1920×1080，不据此认定原图尺寸或已运行后端。
+- T02 区分调度接收、限频、无效时间、队列覆盖、两路选槽和读者覆盖。600 次 60 Hz 输入在 30 Hz 调度下接收 300、限频 300、覆盖 0。再单独覆盖一次，核对被替换和被取出的帧。按来源、代次、配置、区域和实际序号校对。
+- T03 诊断开关 `HV_STAGE0_TRACE` 默认关闭。成对采集原生处理、主线程读锁、采样借用和渲染回调。记录失效或不完整时提示重采。使用方法与限制见 [采集手册](../tools/test/stage0/README.md)。正式包不增加诊断入口。
+
+复核从分支根目录执行。此工作站的环境、工具路径、配置、筛选和 XML 参数保存在本地 recipes。先补齐忽略目录中的固定模型、视频、测试 DLL 和依赖，再运行。首轮缺夹具造成的失败及无图形模式忽略的测试均保留原日志。
+
+```powershell
+$cache = 'E:/Project/Human Vision SDK/.codex/rk3588-stage0'
+$env:TEMP = $env:TMP = "$cache/tmp"
+$env:ANDROID_NDK_ROOT = 'D:/Developer/AndroidStudioSDK/ndk/28.2.13676358'
+$env:HV_ANDROID_NDK = 'E:/Project/Human Vision SDK/.codex/legacy/out/exercise11-bottleneck-20261126/native-trace/android-ndk-r23b'
+py -3 -B -m unittest discover -s tools/test/stage0 -p "test_*.py" -v
+foreach ($name in 'runtime-off','runtime-on','input','managed','android','unity-edit','unity-play') {
+    pwsh -NoProfile -File "$cache/recipes/$name.ps1"
+    if ($LASTEXITCODE) { throw $name }
+}
+pwsh -NoProfile -File tools/test/run_native_tests.ps1
+py -3 -B tools/maintenance/check_architecture_boundaries.py
+py -3 -B tools/maintenance/generate_component_catalog.py --check
+py -3 -B tools/package/check_input_package.py --root upm/com.blazetc.humanvision.input
+py -3 -B tools/test/verify_upm_git_newlines.py
+```
+
+基线 Runtime 576/576，Input 74/74。改后 Runtime 开关两种配置各 577/577，项目全量脚本再跑 577/577。Input 74/74，Python 15/15。Unity 2021.3.45f1 D3D11 EditMode 两组 34/34、采样 PlayMode 1/1。最终所列 XML 无跳过。Android 条件托管代码和 ARM64/API 26 私有 RKNN 两种配置编译通过。对照库对比历史 AAR 的 HV/UnityPlugin 入口 60、58 和动态依赖一致，诊断版每库额外导出两个私有采集函数。四项维护与包检查通过。
+
+尚无目标板安装 APK、实际加载的模型与 NPU、同源 RTSP、完整呈现及 A0/A0d 交错实验。仅发现 LE2120。当前未冻结客户基线，未进入阶段 1，不能据本地验收判定客户长帧根因或收益。
+
 ## 2026-11-30 SDK 0.4.2 / Input 0.1.2 正式版
 
 基于 SDK 0.4.1 / Input 0.1.1 修复 Android Vulkan 预览闪退。仅调整独立原图槽的采样与退役。原生写入 fence 通过后，未借出的旧槽可归还。借出的旧槽在帧尾通过现有插件事件进入 Vulkan 工作线程，检查实际命令缓冲，以 `AccessQueue(flush: true)` 先提交 Unity 命令，再用同一图形队列的原生 fence 证明此前采样结束。回收按槽、目标代次、帧序号和借用代次校验，还需现有拷贝租约全部结束。Ready 重借作废旧信号。无有效提交时继续持有槽。

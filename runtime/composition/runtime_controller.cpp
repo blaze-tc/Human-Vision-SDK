@@ -1,4 +1,5 @@
 #include "composition/runtime_controller.h"
+#include "../../native/diagnostics/stage0_trace.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -162,7 +163,7 @@ int RuntimeController::Copy(int64_t time,HV_CanonicalBodyV1* bodies,uint32_t cap
     if(written)*written=0;
     if(!written||!stats||stats->struct_size<sizeof(*stats)||stats->api_version!=HV_API_VERSION_040||
        (capacity&&!bodies)||time<0)return HV_ERR_INVALID_ARGUMENT;
-    std::lock_guard<std::mutex> lock(mutex_);if(!session_||!admission_)return HV_CONTROL_NO_DATA;
+    HV0_LOCK(lock,mutex_,"lock.controller_copy");if(!session_||!admission_)return HV_CONTROL_NO_DATA;
     const auto snapshot=session_->Copy(time,*stats);if(capacity<snapshot.count)return HV_ERR_INVALID_ARGUMENT;
     std::copy_n(snapshot.bodies.begin(),snapshot.count,bodies);*written=snapshot.count;return 0;
 }
@@ -201,7 +202,7 @@ int RuntimeController::Capabilities(HV_RuntimeCapabilitiesV1* out) {
 }
 int RuntimeController::Stats(HV_RuntimeStatsV3* out) {
     if(!out||out->struct_size<sizeof(*out)||out->api_version!=3)return HV_ERR_INVALID_ARGUMENT;
-    std::lock_guard<std::mutex> lock(mutex_);*out={};out->struct_size=sizeof(*out);out->api_version=3;
+    HV0_LOCK(lock,mutex_,"lock.controller_stats");*out={};out->struct_size=sizeof(*out);out->api_version=3;
     out->state=VisibleState();out->config_epoch=epoch_;out->runtime_errors=runtime_errors_+(session_?session_->ErrorCount():0);out->journal_overruns=journal_overruns_;
     out->capability_level=session_?(source_?HV_CAPABILITY_INDEPENDENT_PIPELINE:HV_CAPABILITY_ASYNC_PROCESSING):0;
     if(session_)out->runtime=session_->StatsV2();
@@ -229,7 +230,7 @@ int RuntimeController::AttachLive(const HV_RuntimeLiveConfigV1* config,HV_Runtim
 }
 int RuntimeController::ReadObservations(uint64_t cursor,HV_RuntimeObservationV1* entries,uint32_t capacity,HV_RuntimeObservationReadV1* result) {
     if(!result||result->struct_size<sizeof(*result)||result->api_version!=1||(capacity&&!entries)||capacity>64)return HV_ERR_INVALID_ARGUMENT;
-    std::lock_guard<std::mutex> lock(mutex_);*result={};result->struct_size=sizeof(*result);result->api_version=1;result->next_cursor=cursor;
+    HV0_LOCK(lock,mutex_,"lock.journal_read");*result={};result->struct_size=sizeof(*result);result->api_version=1;result->next_cursor=cursor;
     // One bounded scratch record on stack; callers can batch up to64 without allocations.
     for(uint32_t i=0;i<capacity;++i){ObservationEntry entry;const auto read=journal_->ReadAfter(result->next_cursor,&entry,1);
         result->lost_count+=read.lost_count;if(!read.written)break;
@@ -240,6 +241,7 @@ int RuntimeController::ReadObservations(uint64_t cursor,HV_RuntimeObservationV1*
         out.region_revision=entry.envelope.region_revision;out.body_sequence=entry.body_sequence;out.hand_sequence=entry.hand_sequence;
         out.publication_timestamp_us=entry.published.microseconds;std::copy_n(entry.bodies.begin(),entry.body_count,out.bodies);
         result->next_cursor=read.next_cursor;++result->written;}
+    HV0_EVENT("journal_read",{},result->written,result->lost_count);
     journal_overruns_+=result->lost_count;return 0;
 }
 int RuntimeController::Diagnostics(char* out,uint32_t capacity) {

@@ -1,6 +1,7 @@
 #include "host/plugin_registry.h"
 #include "host/runtime_host.h"
 #include "common/frame_rate_credit.h"
+#include "core/latest_frame_slot.h"
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
@@ -10,6 +11,42 @@
 #include <mutex>
 
 using namespace humanvision::runtime;
+TEST(FrameRateCredit, RateLimitedIsNotReplaced) {
+    FrameRateCredit gate;
+    int accepted = 0, limited = 0;
+    humanvision::LatestFrameSlotWithMetadata<int64_t> queue;
+    humanvision::FrameBuffer taken;
+    humanvision::FrameSubmitStatus status{};
+    std::string error;
+    uint8_t pixels[16]{};
+    HV_VideoFrame frame{sizeof(frame),2,2,8,HV_PIXEL_RGBA32,1,1000000,pixels,16};
+    int64_t metadata=0, displaced=0;
+    for (int64_t n=0; n<600; ++n) {
+        const auto result = gate.Decide(1000000+n*1000000/60,30);
+        accepted += result == FrameRateCredit::Decision::Accepted;
+        limited += result == FrameRateCredit::Decision::RateLimited;
+        if(result == FrameRateCredit::Decision::Accepted) {
+            frame.frame_id=n+1;
+            frame.timestamp_us=1000000+n*1000000/60;
+            ASSERT_TRUE(queue.Submit(frame,n+1,status,error,&displaced)) << error;
+            ASSERT_TRUE(queue.TryTake(taken,metadata));
+            ASSERT_EQ(metadata,n+1);
+        }
+    }
+    EXPECT_EQ(accepted,300);
+    EXPECT_EQ(limited,300);
+    EXPECT_EQ(queue.dropped_frames(),0);
+    EXPECT_EQ(displaced,0);
+    ASSERT_TRUE(queue.Submit(frame,601,status,error,&displaced));
+    ASSERT_TRUE(queue.Submit(frame,602,status,error,&displaced));
+    EXPECT_EQ(queue.dropped_frames(),1);
+    EXPECT_EQ(displaced,601);
+    ASSERT_TRUE(queue.TryTake(taken,metadata));
+    EXPECT_EQ(metadata,602);
+    EXPECT_EQ(gate.Decide(1000000,30),FrameRateCredit::Decision::Invalid);
+    EXPECT_EQ(gate.Decide(12000000,0),FrameRateCredit::Decision::Invalid);
+    EXPECT_TRUE(gate.Admit(12000000,30));
+}
 TEST(FrameRateCredit, KeepsThirtyFreshFramesDespiteAlternatingCaptureJitter) {
     FrameRateCredit gate;int accepted=0;int64_t time=1000000;
     for(int i=0;i<300;++i){time+=i%2?33334:33332;if(gate.Admit(time,30)){++accepted;}}

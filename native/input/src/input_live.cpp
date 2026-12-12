@@ -1,4 +1,5 @@
 #include "humanvision_input_live.h"
+#include "../../../native/diagnostics/stage0_trace.h"
 #include "input_internal.h"
 #include "live_bridge_state.h"
 #include "native_live_contract.h"
@@ -144,6 +145,7 @@ void Complete(HV_InputLiveHandle h){
  if(!h->inflight||h->unfenced)return;auto result=h->api.GetFenceStatus(h->api.unity.device,h->fence);
  if(result==VK_NOT_READY)return;
  if(result!=VK_SUCCESS){h->unfenced=true;Error(h,"Unity live copy fence failed; resources remain quarantined");return;}
+    HV0_EVENT("live_copy_observed",hvstage0::Image(h->active.frame.generation,h->active.frame.sequence,h->target_slot,h->targets.target_generation),h->device_epoch);
  h->inflight=false;
  h->state.Finish(true);ReleaseActive(h);h->target_slot=-1;
 }
@@ -179,7 +181,7 @@ void SubmitSamplingLocked(HV_InputLiveHandle h,const hvinput::LiveDeviceLifetime
  // AccessQueue(flush=true) has submitted the actual Unity commands before
  // this callback. A Vulkan queue fence covers earlier submissions on this
  // same queue, including the old texture's draw and crop reads.
- const auto result=api.QueueSubmit(unity.graphicsQueue,0,nullptr,h->sampling_fence);
+ const auto result=HV0_TIMED("live_sampling_submit",api.QueueSubmit(unity.graphicsQueue,0,nullptr,h->sampling_fence));
  if(result!=VK_SUCCESS){
   h->unfenced=true;
   VkCheck(h,result,"submit live sampling fence");
@@ -223,12 +225,12 @@ void SubmitLiveLocked(HV_InputLiveHandle h,const hvinput::LiveDeviceLifetime::Le
  api.CmdPipelineBarrier(h->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&returned);
  if(!VkCheck(h,api.EndCommandBuffer(h->command),"end live command")){h->state.Finish(true);ReleaseActive(h);return;}
  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&h->command;
- auto result=api.QueueSubmit(u.graphicsQueue,1,&submit,h->fence);
+ auto result=HV0_TIMED("live_copy_submit",api.QueueSubmit(u.graphicsQueue,1,&submit,h->fence));
  if(result!=VK_SUCCESS){h->unfenced=true;Error(h,"Unity live submit failed; producer/target remain quarantined");return;}
  h->inflight=true;
 }
 void UNITY_INTERFACE_API SubmitLive(int,void* data){
- auto* h=static_cast<HV_InputLiveHandle>(data);std::lock_guard<std::mutex> lock(h->mutex);
+ auto* h=static_cast<HV_InputLiveHandle>(data);HV0_LOCK(lock,h->mutex,"lock.live_submit");
  auto device=hvinput::InputLiveDeviceLifetime().Acquire();
  SubmitSamplingLocked(h,device);
  SubmitLiveLocked(h,device);
@@ -236,9 +238,10 @@ void UNITY_INTERFACE_API SubmitLive(int,void* data){
 }
 void HV_INPUT_CALL RenderLive(int event,void* data){
  auto* h=static_cast<HV_InputLiveHandle>(data);if(!h)return;
+    HV0_SCOPE(render,"render_live",hvstage0::Key{});
  IUnityGraphicsVulkan* queue_interface=nullptr;
  {
-  std::lock_guard<std::mutex> lock(h->mutex);
+  HV0_LOCK(lock,h->mutex,"lock.live_render");
   auto device=hvinput::InputLiveDeviceLifetime().Acquire();
   auto* unity=hvinput::InputUnityVulkan();
   if(h->owner->stop)h->state.Close();
@@ -264,7 +267,9 @@ void HV_INPUT_CALL RenderLive(int event,void* data){
    }
    HV_InputNativeFrameV1 frame{sizeof(frame),1};
    if(h->source->AcquireLive(h->after,frame)==HV_INPUT_OK){
+                HV0_EVENT("live_claimed",hvstage0::Image(frame.frame.generation,frame.frame.sequence,frame.slot,h->targets.target_generation),h->device_epoch);
     h->after=frame.frame.sequence;int slot=h->state.Begin(frame.frame.generation,frame.frame.sequence);
+                HV0_EVENT(slot<0?"live_target_busy":"live_target",hvstage0::Image(frame.frame.generation,frame.frame.sequence,slot,h->targets.target_generation),h->device_epoch);
     if(slot<0){h->source->ReleaseLive(frame.slot,frame.frame.generation,frame.frame.sequence);}
     else {
      h->active=frame;h->target_slot=slot;
@@ -272,7 +277,7 @@ void HV_INPUT_CALL RenderLive(int event,void* data){
       Error(h,"Live publication lacks the required observed producer completion proof");h->state.Finish(true);ReleaseActive(h);}
      else if(frame.frame.width!=h->targets.width||frame.frame.height!=h->targets.height||frame.frame.row_origin!=0||!Initialize(h,*unity)||!Import(h,frame)){
       if(h->error.empty())Error(h,"Live geometry changed; retire targets and bind the actual extent");h->state.Finish(true);ReleaseActive(h);
-     }else if(!unity->AccessTexture(h->targets.textures[slot],UnityVulkanWholeImage,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,kUnityVulkanResourceAccess_PipelineBarrier,&h->target_image)||
+     }else if(!HV0_TIMED("access_texture",unity->AccessTexture(h->targets.textures[slot],UnityVulkanWholeImage,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,kUnityVulkanResourceAccess_PipelineBarrier,&h->target_image))||
        !h->target_image.image||(h->target_image.format!=VK_FORMAT_R8G8B8A8_UNORM&&h->target_image.format!=VK_FORMAT_R8G8B8A8_SRGB)||h->target_image.extent.width!=h->targets.width||h->target_image.extent.height!=h->targets.height){
       Error(h,"Unity live target must be initialized RGBA8 UNORM/sRGB at the declared extent");h->state.Finish(true);ReleaseActive(h);
      }else{
@@ -283,14 +288,14 @@ void HV_INPUT_CALL RenderLive(int event,void* data){
       h->state.QueueSubmission();queue_interface=unity;
      }
     }
-   }
+   } else HV0_EVENT("no_live");
   }
   if(queue_interface)h->state.QueueSubmission();
  }
  // Unity may run this callback synchronously or defer it to submission.
  // The separate pending reference protects the handle in either case.
- if(queue_interface)queue_interface->AccessQueue(SubmitLive,kLiveEvent,h,true);
- {std::lock_guard<std::mutex> lock(h->mutex);h->state.EventFinished();}
+ if(queue_interface)HV0_TIMED("access_queue",queue_interface->AccessQueue(SubmitLive,kLiveEvent,h,true));
+ {HV0_LOCK(lock,h->mutex,"lock.live_event_finished");h->state.EventFinished();}
 }
 int HV_INPUT_CALL Attach(HV_InputHandle source,const HV_InputLiveConfigV1* config,HV_InputLiveHandle* out){
  if(out)*out=nullptr;if(!source||!out||!ConfigValid(config)||source->stop||!source->native_output)return HV_INPUT_INVALID;
@@ -301,7 +306,7 @@ int HV_INPUT_CALL Attach(HV_InputHandle source,const HV_InputLiveConfigV1* confi
  }catch(...){source->live_consumers=0;return HV_INPUT_ERROR;}
 }
 int HV_INPUT_CALL Configure(HV_InputLiveHandle h,const HV_InputLiveConfigV1* config){
- if(!h||!ConfigValid(config))return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);
+ if(!h||!ConfigValid(config))return HV_INPUT_INVALID;HV0_LOCK(lock,h->mutex,"lock.live_config");
  if(h->state.Closing()||h->owner->stop)return HV_INPUT_BUSY;
  if(!h->resources_retired&&(config->max_width!=h->config.max_width||config->max_height!=h->config.max_height||
     config->rotation_degrees!=h->config.rotation_degrees||config->mirror_x!=h->config.mirror_x))return HV_INPUT_BUSY;
@@ -311,14 +316,14 @@ int HV_INPUT_CALL Geometry(HV_InputLiveHandle h,HV_InputLiveGeometryV1* out){if(
 int HV_INPUT_CALL Bind(HV_InputLiveHandle h,const HV_InputLiveTargetsV1* targets){
  if(!h||!Valid(targets)||!targets->target_generation||!targets->width||!targets->height||!targets->textures[0]||!targets->textures[1]||!targets->textures[2]||
  targets->textures[0]==targets->textures[1]||targets->textures[0]==targets->textures[2]||targets->textures[1]==targets->textures[2])return HV_INPUT_INVALID;
- std::lock_guard<std::mutex> lock(h->mutex);
+ HV0_LOCK(lock,h->mutex,"lock.live_bind");
  auto device=hvinput::InputLiveDeviceLifetime().Acquire();
  if(!device.Epoch()){Error(h,"Unity Vulkan device is unavailable for live preview targets");return HV_INPUT_ERROR;}
  if(!h->resources_retired||!h->state.Bind(targets->target_generation))return HV_INPUT_BUSY;
  HV_InputLiveGeometryV1 actual{sizeof(actual),1};if(h->source->LiveGeometry(actual)!=HV_INPUT_OK||actual.width!=targets->width||actual.height!=targets->height){h->state.RetireTargets();return HV_INPUT_INVALID;}
  h->targets=*targets;h->device_epoch=device.Epoch();h->failed=false;h->error.clear();h->resources_retired=false;return HV_INPUT_OK;
 }
-int HV_INPUT_CALL Prepare(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);return h->state.QueueEvent()?HV_INPUT_OK:HV_INPUT_BUSY;}
+int HV_INPUT_CALL Prepare(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;HV0_LOCK(lock,h->mutex,"lock.live_prepare");return h->state.QueueEvent()?HV_INPUT_OK:HV_INPUT_BUSY;}
 HV_InputLiveRenderEvent HV_INPUT_CALL Event(){
  if(auto* unity=hvinput::InputUnityVulkan();unity&&unity->ConfigureEvent){
   UnityVulkanPluginEventConfig config{kUnityVulkanRenderPass_EnsureOutside,kUnityVulkanGraphicsQueueAccess_DontCare,
@@ -328,7 +333,7 @@ HV_InputLiveRenderEvent HV_INPUT_CALL Event(){
  return RenderLive;
 }
 int HV_INPUT_CALL Poll(HV_InputLiveHandle h,uint64_t after,HV_InputLiveFrameV1* out){
- if(!h||!Valid(out))return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);if(h->owner->stop)h->state.Close();
+ if(!h||!Valid(out))return HV_INPUT_INVALID;HV0_LOCK(lock,h->mutex,"lock.live_poll");if(h->owner->stop)h->state.Close();
  HV_InputLiveGeometryV1 current{sizeof(current),1};if(h->source->LiveGeometry(current)==HV_INPUT_OK)h->state.AdmitGeneration(current.generation);
  auto device=hvinput::InputLiveDeviceLifetime().Acquire();
  if(h->device_epoch&&DeviceIsCurrent(h,device)){Complete(h);CompleteSampling(h);}
@@ -336,20 +341,20 @@ int HV_INPUT_CALL Poll(HV_InputLiveHandle h,uint64_t after,HV_InputLiveFrameV1* 
  int slot=h->config.enabled?h->state.Acquire(after):-1;if(slot<0)return HV_INPUT_NO_FRAME;*out=h->frames[slot];return HV_INPUT_OK;
 }
 int HV_INPUT_CALL ReleaseSlot(HV_InputLiveHandle h,uint32_t slot,uint64_t target_generation,uint64_t seq){
- if(!h||slot>=3)return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);
+ if(!h||slot>=3)return HV_INPUT_INVALID;HV0_LOCK(lock,h->mutex,"lock.live_return");
  const auto& frame=h->frames[slot];if(frame.target_generation!=target_generation||frame.frame.sequence!=seq)return HV_INPUT_INVALID;
  return h->state.Release(slot,frame.frame.generation,seq)?HV_INPUT_OK:HV_INPUT_INVALID;
 }
-int HV_INPUT_CALL Retire(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);h->state.RetireTargets();return HV_INPUT_OK;}
-int HV_INPUT_CALL TargetsRetired(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);return h->state.TargetsRetired()&&h->resources_retired?HV_INPUT_OK:HV_INPUT_BUSY;}
-int HV_INPUT_CALL Close(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);h->state.Close();h->source->DisableLive();return HV_INPUT_OK;}
+int HV_INPUT_CALL Retire(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;HV0_LOCK(lock,h->mutex,"lock.live_retire");h->state.RetireTargets();return HV_INPUT_OK;}
+int HV_INPUT_CALL TargetsRetired(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;HV0_LOCK(lock,h->mutex,"lock.targets_retired");return h->state.TargetsRetired()&&h->resources_retired?HV_INPUT_OK:HV_INPUT_BUSY;}
+int HV_INPUT_CALL Close(HV_InputLiveHandle h){if(!h)return HV_INPUT_INVALID;HV0_LOCK(lock,h->mutex,"lock.live_close");h->state.Close();h->source->DisableLive();return HV_INPUT_OK;}
 int HV_INPUT_CALL TryRelease(HV_InputLiveHandle h){
- if(!h)return HV_INPUT_INVALID;{std::lock_guard<std::mutex> lock(h->mutex);if(!h->state.Retired()||!h->resources_retired||h->inflight||h->unfenced||h->sampling_fd>=0)return HV_INPUT_BUSY;}
+ if(!h)return HV_INPUT_INVALID;{HV0_LOCK(lock,h->mutex,"lock.live_destroy");if(!h->state.Retired()||!h->resources_retired||h->inflight||h->unfenced||h->sampling_fd>=0)return HV_INPUT_BUSY;}
  auto* owner=h->owner;delete h;--owner->live_consumers;return HV_INPUT_OK;
 }
 int HV_INPUT_CALL Progress(HV_InputLiveHandle h,HV_InputSourceProgressV1* out){return h?HV_Input_GetSourceProgressV1(h->owner,out):HV_INPUT_INVALID;}
 int HV_INPUT_CALL LastError(HV_InputLiveHandle h,char* text,uint32_t size){
- if(!h||!text||!size)return HV_INPUT_INVALID;std::lock_guard<std::mutex> lock(h->mutex);
+ if(!h||!text||!size)return HV_INPUT_INVALID;HV0_LOCK(lock,h->mutex,"lock.live_failure");
  const auto error=h->error.empty()?h->source->LiveError():h->error;std::snprintf(text,size,"%s",error.c_str());return HV_INPUT_OK;
 }
 }

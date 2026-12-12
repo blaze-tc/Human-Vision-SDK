@@ -1,4 +1,5 @@
 #include "composition/source_binding.h"
+#include "../../native/diagnostics/stage0_trace.h"
 #include "composition/session.h"
 #include "composition/native_input_gpu_source.h"
 #include "composition/native_frame_geometry.h"
@@ -233,6 +234,7 @@ void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
         }
         if(acquired!=HV_INPUT_OK){SetError("Native Input failed to acquire a frame");break;}
         if(android_native_)info=native.frame;
+        HV0_EVENT("analysis_acquired",hvstage0::Image(info.generation,info.sequence),info.width,info.height);
         const bool original=!android_native_&&!config_.width&&!config_.height;
         const bool layout=info.size>=sizeof(info)&&info.version==1&&info.width&&info.height&&
             info.width<=4096&&info.height<=4096&&
@@ -260,8 +262,9 @@ void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
             if(released!=HV_INPUT_OK){SetError("Native Input frame lease could not retire");break;}
         }
         after=info.sequence;
-        if(copied==HV_INPUT_NO_FRAME)continue;
+        if(copied==HV_INPUT_NO_FRAME){HV0_EVENT("copy_stale",hvstage0::Image(info.generation,info.sequence));continue;}
         if(!layout||copied!=HV_INPUT_OK){
+            HV0_EVENT("copy_failed",hvstage0::Image(info.generation,info.sequence),copied);
             SetError(!layout?"Native Input RGBA frame exceeds supported geometry/64MiB layout or explicit source bounds; original-size input is never resized as a fallback":
                 "Native Input RGBA frame contract/copy failed");
             continue;
@@ -284,7 +287,7 @@ void NativeSourceBinding::Run(RuntimeSession* session,uint64_t epoch) {
             source_height_.store(android_native_?native.source_height:original?info.height:0);
             analysis_width_.store(info.width);analysis_height_.store(info.height);
             if(!android_native_)PublishCpuPreview(info,epoch);
-        }else SetError(error);
+        }else {HV0_EVENT("input_rejected",hvstage0::Identity(envelope));SetError(error);}
     }
 }
 void NativeSourceBinding::StopIngestion() {

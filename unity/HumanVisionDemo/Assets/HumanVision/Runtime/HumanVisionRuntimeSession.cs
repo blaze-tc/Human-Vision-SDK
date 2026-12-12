@@ -154,6 +154,9 @@ namespace HumanVision
         }
         public bool PollLatestResult()
         {
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            using var tracePoll = new Stage0Diagnostics.Scope(2);
+#endif
             if (_closeRequested) return false;
             if (_control != null && !_control.PollStarted(out var initializationError)) {
                 if (!string.IsNullOrEmpty(initializationError)) throw new InvalidOperationException(initializationError);
@@ -178,7 +181,13 @@ namespace HumanVision
             if (_control != null) _control.Copy(sampleTimeUs, _buffer, 8, out count, ref sampledStats);
             else Check(RuntimeBindings.HV_RuntimeCopy(_handle, sampleTimeUs, _buffer, 8, out count, ref sampledStats), "sampled snapshot");
             SampledCount = (int)count; CopyBodies(SampledBodies, SampledCount, false);
-            RefreshStats(); return changed;
+            RefreshStats();
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            if (_control != null && _identity.BodySequence > 0)
+                Stage0Diagnostics.Mark(12, 0, _identity.SourceId, _identity.Generation, _identity.FrameId,
+                    _identity.BodySequence, _native.HandSequence, unchecked((long)_identity.ConfigEpoch), _identity.RegionRevision);
+#endif
+            return changed;
         }
         private unsafe void CopyBodies(HumanVisionBody[] target, int count, bool assignments)
         {
@@ -217,6 +226,9 @@ namespace HumanVision
         }
         public void RefreshStats()
         {
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            using var traceRefresh = new Stage0Diagnostics.Scope(3);
+#endif
             long submitted = _submitted;
             if (_control != null) {
                 if (!_control.TryGetStats(out var stats)) return;

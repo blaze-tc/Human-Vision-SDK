@@ -1,4 +1,5 @@
 #include "native_vulkan_context.h"
+#include "../../../../native/diagnostics/stage0_trace.h"
 #include "decoded_ahb_properties.h"
 #include "native_vulkan_readback.h"
 #include <algorithm>
@@ -600,7 +601,7 @@ bool NativeVulkanContext::RunFence(NativeRgbaSlot *analysis,NativeRgbaSlot *live
   submit.pCommandBuffers = &command_;
   submit.signalSemaphoreCount = 1;
   submit.pSignalSemaphores = &ready_;
-  VkResult submitted = QueueSubmit(queue_, 1, &submit, fence_);
+  VkResult submitted = HV0_TIMED("convert_submit",QueueSubmit(queue_, 1, &submit, fence_));
   if (!Check(submitted, "submit native conversion")) {
     unfenced = submitted == VK_ERROR_DEVICE_LOST;
     return false;
@@ -622,14 +623,14 @@ bool NativeVulkanContext::RunFence(NativeRgbaSlot *analysis,NativeRgbaSlot *live
   auto proof_state = CompleteNativeReadback(
       !slot.staging || slot.coherent,
       [&] {
-        return Check(WaitForFences(device, 1, &fence_, VK_TRUE, UINT64_MAX),
+        return Check(HV0_TIMED("convert_fence_cpu",WaitForFences(device, 1, &fence_, VK_TRUE, UINT64_MAX)),
                      "wait actual conversion fence");
       },
       [&] {
         VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
         range.memory = slot.staging_memory;
         range.size = VK_WHOLE_SIZE;
-        return Check(InvalidateMappedMemoryRanges(device, 1, &range),
+        return Check(HV0_TIMED("convert_invalidate",InvalidateMappedMemoryRanges(device, 1, &range)),
                      "invalidate readback after copy fence");
       });
   if (proof_state == NativeReadbackProof::WaitFailed)
@@ -649,7 +650,7 @@ bool NativeVulkanContext::RunFence(NativeRgbaSlot *analysis,NativeRgbaSlot *live
       range.memory = capture_.staging.staging_memory;
       range.size = VK_WHOLE_SIZE;
       capture_visible_ =
-          InvalidateMappedMemoryRanges(device, 1, &range) == VK_SUCCESS;
+          HV0_TIMED("capture_invalidate",InvalidateMappedMemoryRanges(device, 1, &range)) == VK_SUCCESS;
     }
   }
   // Live consumers see an already observed producer fence and receive fd -1.

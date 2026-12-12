@@ -54,6 +54,20 @@ class BaselineTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             b.create_run(run, path)
 
+    def test_diagnostic_install_must_match_its_own_aar(self):
+        aar = self.package("diag.aar", {("jni/arm64-v8a/"+k if k.endswith(".so") else k): k.encode()
+                                         for k in b.REFERENCE})
+        same = {("lib/arm64-v8a/"+k if k.endswith(".so") else k): k.encode() for k in b.REFERENCE}
+        apk = self.package("base.apk", same)
+        ok = b.create_run(self.dir/"paired", aar, installed=[apk], variant="A0d")
+        self.assertEqual(ok["installed_differences"], [])
+        del same[b.MODEL]
+        same["lib/arm64-v8a/libhumanvision_input.so"] = b"older"
+        apk = self.package("another.apk", same)
+        diff = b.create_run(self.dir/"different", aar, installed=[apk], variant="A0d")
+        self.assertCountEqual(diff["installed_differences"], [b.MODEL, "libhumanvision_input.so"])
+        self.assertFalse(diff["baseline_frozen"])
+
     def test_packaged_index_may_be_a_subset_but_changed_rows_are_not_equal(self):
         rows = [{"path": "1", "sha256": "a"}, {"path": "2", "sha256": "b"}]
         self.assertEqual(b.index_diff(rows, rows[:1]), {"source": 2, "packaged": 1, "unmatched": 0})

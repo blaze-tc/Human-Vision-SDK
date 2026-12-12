@@ -1,4 +1,5 @@
 #include "plugins/backend/rknn/rknn_vendor_boundary.h"
+#include "../../../../native/diagnostics/stage0_trace.h"
 #include "plugins/backend/rknn/rknn_input_qualification.h"
 #include "plugins/backend/rknn/rknn_native_input.h"
 #include "common/backend_diagnostics.h"
@@ -168,6 +169,7 @@ bool ReadModel(const char* path, std::vector<unsigned char>& data, HV_ErrorBuffe
 void HV_CALL Destroy(void* value) { delete static_cast<Session*>(value); }
 HV_Result HV_CALL Run(void* value, const HV_TensorViewV1* input, uint32_t inputs,
     HV_TensorViewV1* output, uint32_t capacity, uint32_t* count, HV_ErrorBufferV1* error) {
+    HV0_SCOPE(rknnTime,"rknn_call",hvstage0::Key{});
     if (count) *count=0;
     auto* session=static_cast<Session*>(value);
     if (output && capacity) std::fill_n(output,session?std::min(capacity,uint32_t(session->attributes.size())):1u,HV_TensorViewV1{});

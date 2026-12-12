@@ -97,8 +97,15 @@ namespace HumanVision
             }
         }
 
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+        private void OnApplicationPause(bool paused) => Stage0Diagnostics.Mark(paused ? 15 : 16);
+#endif
+
         private void Update()
         {
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+            Stage0Diagnostics.Tick();
+#endif
             if (_session == null)
             {
                 return;
@@ -108,6 +115,9 @@ namespace HumanVision
             {
                 if (_session.PollLatestResult())
                 {
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+                    using var traceEvent = new Stage0Diagnostics.Scope(4);
+#endif
                     ResultUpdated?.Invoke(_session.ResultSequence);
                 }
 
@@ -285,4 +295,73 @@ namespace HumanVision
             Debug.LogError(LastError, this);
         }
     }
+
+#if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
+    // 仅配套的本地 Android 诊断包启用，V1 结构和正常包不增加入口。
+    internal static class Stage0Diagnostics
+    {
+        [System.Runtime.InteropServices.DllImport("humanvision", EntryPoint = "HV_Stage0Begin")]
+        private static extern int Begin(string folder, ulong session);
+        [System.Runtime.InteropServices.DllImport("humanvision_input", EntryPoint = "HV_Stage0Begin")]
+        private static extern int BeginInput(string folder, ulong session);
+        [System.Runtime.InteropServices.DllImport("humanvision", EntryPoint = "HV_Stage0Mark")]
+        private static extern long Native(int code, int unity, long begin, ulong source, ulong generation,
+            long frame, long body, long hand, long slot, ulong version, long value, long aux);
+        [System.Runtime.InteropServices.DllImport("humanvision_input", EntryPoint = "HV_Stage0Mark")]
+        private static extern long Input(int code, int unity, long begin, ulong source, ulong generation,
+            long frame, long body, long hand, long slot, ulong version, long value, long aux);
+        private static bool active;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        private static void Start()
+        {
+            var session = (ulong)DateTime.UtcNow.Ticks;
+            var path = Application.persistentDataPath;
+            try
+            {
+                if (Begin(path, session) == 0) throw new InvalidOperationException("Runtime trace cannot start.");
+                try
+                {
+                    if (BeginInput(path, session) == 0) throw new InvalidOperationException("Input trace cannot start.");
+                }
+                catch
+                {
+                    Native(11, -1, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0);
+                    throw;
+                }
+                active = true;
+                Application.quitting += Stop;
+                Debug.Log("HV stage 0 session " + session + " in " + path);
+            }
+            catch (Exception e) { Debug.LogError("HV stage 0 needs both diagnostic libraries. " + e.Message); }
+        }
+
+        private static void Stop()
+        {
+            if (!active) return;
+            Mark(11);
+            Input(11, Time.frameCount, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0);
+            active = false;
+        }
+
+        internal static void Tick()
+        {
+            if (!active) return;
+            Mark(1);
+            Input(1, Time.frameCount, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0);
+        }
+
+        internal static long Mark(int code, long begin = 0, ulong source = 0, ulong generation = 0,
+            long frame = 0, long body = 0, long hand = 0, long value = 0, long aux = 0) =>
+            active ? Native(code, Time.frameCount, begin, source, generation, frame, body, hand, -1, 0, value, aux) : 0;
+
+        internal readonly struct Scope : IDisposable
+        {
+            private readonly int code;
+            private readonly long begin;
+            internal Scope(int code) { this.code = code; begin = Mark(0); }
+            public void Dispose() => Mark(code, begin);
+        }
+    }
+#endif
 }

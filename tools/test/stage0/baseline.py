@@ -120,6 +120,11 @@ def create_run(run, aar, game=None, installed=(), variant="A0"):
                                       "temperature_c","actual_backend","loaded_libraries","decoder","host")),
                 scene=dict.fromkeys(("clip_sha256","fps","bitrate","visible_size","analysis_size","network",
                                      "people","quality","switches","start_us","end_us")))
+    data["installed_differences"] = None
+    if data["installed"] is not None:
+        actual = data["installed"]["entries"]
+        expected = candidate["entries"]
+        data["installed_differences"] = sorted(k for k in REFERENCE if k not in expected or actual.get(k) != expected[k])
     run.mkdir(exist_ok=False, parents=True)
     for kind, header in HEADERS.items():
         with (run/(kind+".csv")).open("w", newline="", encoding="utf-8") as f:

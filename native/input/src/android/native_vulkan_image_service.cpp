@@ -1,4 +1,5 @@
 #include "native_vulkan_image_service.h"
+#include "../../../../native/diagnostics/stage0_trace.h"
 #include "input_internal.h"
 #include "native_capture_request.h"
 #include "native_output_slots.h"
@@ -75,6 +76,8 @@ struct NativeVulkanImageService::State {
         if(!live_slots.Retired())live=false;
       }
       auto reservation=ReserveNativeOutputs(slots,live_slots,live);
+            HV0_EVENT(reservation.analysis<0?"analysis_no_slot":"analysis_selected",hvstage0::Image(pending.generation,pending_sequence,reservation.analysis));
+            if(config.enabled)HV0_EVENT(!live?"live_unavailable":reservation.live<0?"live_no_slot":"live_selected",hvstage0::Image(pending.generation,pending_sequence,reservation.live));
       if(config.enabled&&reservation.live<0)++live_dropped;
       if(reservation.analysis<0&&reservation.live<0){pending.Reset();continue;}
       active.TakeFrom(pending);const auto sequence=pending_sequence;
@@ -88,13 +91,17 @@ struct NativeVulkanImageService::State {
           live_prepared=gpu.PrepareLive(fit.width,fit.height);
           if(!live_prepared){allocation_error=gpu.error;gpu.error.clear();live_index=-1;}
         }
-        if(reservation.analysis>=0||live_index>=0)
+        if(reservation.analysis>=0||live_index>=0) {
+                    HV0_SCOPE(convert,"convert",hvstage0::Image(active.generation,sequence));
           ok=gpu.ConvertBranches(active,reservation.analysis,live_index,rotation,mirror,
             config.rotation_degrees,config.mirror_x!=0,capture_requested);
+                }
       }catch(...) {ok=false;gpu.error="exception during native Vulkan conversion";}
       if(!ok)source.SetGpuError("native Vulkan image service",gpu.error.c_str());
       lock.lock();
       if(gpu.unfenced) {
+                if(reservation.analysis>=0)HV0_EVENT("analysis_failed",hvstage0::Image(active.generation,sequence,reservation.analysis));
+                if(reservation.live>=0)HV0_EVENT("live_failed",hvstage0::Image(active.generation,sequence,reservation.live));
         // Neither ring nor the source AImage may retire without actual proof.
         closing=true;changed.notify_all();return;
       }
@@ -104,7 +111,10 @@ struct NativeVulkanImageService::State {
       if(reservation.analysis>=0) {
         if(current) {
           Fill(gpu.slots[reservation.analysis],sequence,reservation.analysis,rotation,mirror);
-          if(slots.Publish(reservation.analysis,generation,sequence,true,true))++analysis_published;
+                if(slots.Publish(reservation.analysis,generation,sequence,true,true)) {
+                    ++analysis_published;
+                    HV0_EVENT("analysis_published",hvstage0::Image(generation,sequence,reservation.analysis));
+                } else HV0_EVENT("analysis_rejected",hvstage0::Image(active.generation,sequence,reservation.analysis));
           if(capture_requested) {
             if(gpu.CaptureVisible()) {
               capture_info=gpu.slots[reservation.analysis].frame.frame;
@@ -113,7 +123,10 @@ struct NativeVulkanImageService::State {
             }
             capture.Finish(gpu.CaptureVisible());
           }
-        } else slots.Discard(reservation.analysis);
+            } else {
+                HV0_EVENT(ok?"analysis_stale":"analysis_failed",hvstage0::Image(active.generation,sequence,reservation.analysis));
+                slots.Discard(reservation.analysis);
+            }
       }
       if(reservation.live>=0) {
         if(current&&live_prepared&&live_config.enabled&&revision==live_revision) {
@@ -121,13 +134,18 @@ struct NativeVulkanImageService::State {
             config.rotation_degrees,config.mirror_x!=0,false);
           if(live_slots.Publish(reservation.live,generation,sequence,true,true)) {
             ++live_published;live_available=true;
-          }
-        } else {live_slots.Discard(reservation.live);++live_dropped;}
+                    HV0_EVENT("live_published",hvstage0::Image(generation,sequence,reservation.live));
+          } else HV0_EVENT("live_rejected",hvstage0::Image(active.generation,sequence,reservation.live));
+            } else {
+                HV0_EVENT(ok&&live_prepared?"live_stale":"live_failed",hvstage0::Image(active.generation,sequence,reservation.live));
+                live_slots.Discard(reservation.live);++live_dropped;
+            }
       }
       active.Reset();working=false;
       if(!ok)closing=true;
       changed.notify_all();
     }
+        if(pending.image)HV0_EVENT("pending_discard",hvstage0::Image(pending.generation,pending_sequence));
     pending.Reset();slots.Invalidate();live_slots.Invalidate();live_available=false;
     done=true;changed.notify_all();
   }
@@ -153,7 +171,7 @@ bool NativeVulkanImageService::Open(const HV_InputNativeOptionsV1 &config,
 }
 void NativeVulkanImageService::Queue(AndroidDecodedImage &image) {
   auto &s = *state_;
-  std::lock_guard<std::mutex> lock(s.mutex);
+  HV0_LOCK(lock,s.mutex,"lock.image_queue");
   if (s.closing || s.draining || s.source.stop)
     return;
   if (image.generation != s.generation) {
@@ -167,10 +185,12 @@ void NativeVulkanImageService::Queue(AndroidDecodedImage &image) {
   s.source_width=descriptor.width;s.source_height=descriptor.height;
   s.crop_width=uint32_t(image.crop_right-image.crop_left);
   s.crop_height=uint32_t(image.crop_bottom-image.crop_top);
+    if(s.pending.image)HV0_EVENT("pending_replaced",hvstage0::Image(s.pending.generation,s.pending_sequence));
   if(s.pending.image&&s.live_config.enabled)++s.live_dropped;
   s.pending.Reset();
   s.pending.TakeFrom(image);
   s.pending_sequence = ++s.next_sequence;
+    HV0_EVENT("image_queued",hvstage0::Image(s.generation,s.pending_sequence),s.pending.decoded_us,s.pending.pts_us);
   s.changed.notify_all();
 }
 void NativeVulkanImageService::Removed(AImageReader *reader,
@@ -184,6 +204,7 @@ void NativeVulkanImageService::DrainReader() {
   s.capture.Invalidate();
   s.slots.Invalidate();
   s.live_slots.Invalidate();s.live_available=false;
+    if(s.pending.image)HV0_EVENT("pending_discard",hvstage0::Image(s.pending.generation,s.pending_sequence));
   s.pending.Reset();
   s.changed.wait(lock, [&] { return !s.working; });
   s.gpu.cache.RemoveAll();
@@ -192,17 +213,18 @@ void NativeVulkanImageService::DrainReader() {
 }
 void NativeVulkanImageService::Close() {
   auto &s = *state_;
-  std::lock_guard<std::mutex> lock(s.mutex);
+  HV0_LOCK(lock,s.mutex,"lock.image_close");
   s.closing = true;
   s.capture.Invalidate();
   s.slots.Invalidate();
   s.live_slots.Invalidate();s.live_available=false;
+    if(s.pending.image)HV0_EVENT("pending_discard",hvstage0::Image(s.pending.generation,s.pending_sequence));
   s.pending.Reset();
   s.changed.notify_all();
 }
 bool NativeVulkanImageService::Retired() {
   auto &s = *state_;
-  std::lock_guard<std::mutex> lock(s.mutex);
+  HV0_LOCK(lock,s.mutex,"lock.image_retired");
   return s.done && !s.capture_copying && s.slots.Retired() && s.live_slots.Retired();
 }
 int NativeVulkanImageService::Device(HV_InputNativeDeviceV1 &d) {
@@ -232,9 +254,12 @@ int NativeVulkanImageService::Acquire(uint64_t after,
   auto &s = *state_;
   std::unique_lock<std::mutex> lock(s.mutex);
   if (timeout_ms)
+    {
+        HV0_SCOPE(sourceWait,"analysis_wait",hvstage0::Key{});
     s.changed.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] {
       return s.closing || s.source.stop || s.slots.Available(after);
     });
+    }
   if (s.closing || s.source.stop)
     return HV_INPUT_NO_FRAME;
   int i = s.slots.Acquire(after);
@@ -244,12 +269,13 @@ int NativeVulkanImageService::Acquire(uint64_t after,
   frame = slot.frame;
   frame.producer_sync_fd = std::exchange(slot.producer_fd, -1);
   ++s.analysis_claimed;
+    HV0_EVENT("analysis_claimed",hvstage0::Image(frame.frame.generation,frame.frame.sequence,frame.slot));
   return HV_INPUT_OK;
 }
 int NativeVulkanImageService::Copy(uint32_t i, uint64_t gen, uint64_t seq,
                                    void *dst, uint32_t cap) {
   auto &s = *state_;
-  std::lock_guard<std::mutex> lock(s.mutex);
+  HV0_LOCK(lock,s.mutex,"lock.image_copy");
   if (!s.slots.Leased(i, gen, seq))
     return HV_INPUT_NO_FRAME;
   const auto &slot = s.gpu.slots[i];
@@ -258,12 +284,14 @@ int NativeVulkanImageService::Copy(uint32_t i, uint64_t gen, uint64_t seq,
   const auto bytes = slot.frame.frame.rgba_bytes;
   if (cap < bytes)
     return HV_INPUT_BUFFER_TOO_SMALL;
+    HV0_SCOPE(copy,"readback_copy",hvstage0::Image(gen,seq,i));
   std::memcpy(dst, slot.mapped, bytes);
+    HV0_EVENT("readback_bytes",hvstage0::Image(gen,seq,i),bytes);
   return HV_INPUT_OK;
 }
 int NativeVulkanImageService::RequestCapture(uint64_t &id) {
   auto &s = *state_;
-  std::lock_guard<std::mutex> lock(s.mutex);
+  HV0_LOCK(lock,s.mutex,"lock.image_capture");
   if (s.closing || s.source.stop || s.draining || s.capture_copying)
     return HV_INPUT_BUSY;
   id = s.capture.Request();
@@ -297,7 +325,7 @@ int NativeVulkanImageService::CopyCapture(uint64_t id, void *dst, uint32_t cap,
 }
 int NativeVulkanImageService::Release(uint32_t i, uint64_t gen, uint64_t seq) {
   auto &s = *state_;
-  std::lock_guard<std::mutex> lock(s.mutex);
+  HV0_LOCK(lock,s.mutex,"lock.image_release");
   if (!s.slots.Release(i, gen, seq))
     return HV_INPUT_INVALID;
   s.changed.notify_all();
@@ -311,7 +339,7 @@ int NativeVulkanImageService::ConfigureLive(const HV_InputLiveConfigV1& config,
     error="Native live requires V1, paired zero original bounds or positive bounds up to 4096, and supported rotation/mirror";
     return HV_INPUT_INVALID;
   }
-  auto& s=*state_;std::lock_guard<std::mutex> lock(s.mutex);
+  auto& s=*state_;HV0_LOCK(lock,s.mutex,"lock.configure_live");
   if(s.closing||s.source.stop){error="Native source is closing";return HV_INPUT_NO_FRAME;}
   if(s.live_error.empty()&&s.live_config.size&&
      config.max_width==s.live_config.max_width&&config.max_height==s.live_config.max_height&&
@@ -330,7 +358,7 @@ int NativeVulkanImageService::ConfigureLive(const HV_InputLiveConfigV1& config,
   error.clear();s.changed.notify_all();return HV_INPUT_OK;
 }
 int NativeVulkanImageService::LiveGeometry(HV_InputLiveGeometryV1& geometry) {
-  auto& s=*state_;std::lock_guard<std::mutex> lock(s.mutex);
+  auto& s=*state_;HV0_LOCK(lock,s.mutex,"lock.live_geometry");
   if(!s.live_error.empty())return HV_INPUT_ERROR;
   if(s.closing||s.source.stop||!s.live_config.enabled||!s.generation)return HV_INPUT_NO_FRAME;
   NativeLiveFit fit{};
@@ -341,7 +369,7 @@ int NativeVulkanImageService::LiveGeometry(HV_InputLiveGeometryV1& geometry) {
   return HV_INPUT_OK;
 }
 int NativeVulkanImageService::AcquireLive(uint64_t after,HV_InputNativeFrameV1& frame) {
-  auto& s=*state_;std::lock_guard<std::mutex> lock(s.mutex);
+  auto& s=*state_;HV0_LOCK(lock,s.mutex,"lock.acquire_live");
   if(s.closing||s.source.stop||!s.live_config.enabled)return HV_INPUT_NO_FRAME;
   int index=s.live_slots.Acquire(after);if(index<0)return HV_INPUT_NO_FRAME;
   frame=s.gpu.live_slots[index].frame;
@@ -351,12 +379,12 @@ int NativeVulkanImageService::AcquireLive(uint64_t after,HV_InputNativeFrameV1& 
   return HV_INPUT_OK;
 }
 int NativeVulkanImageService::ReleaseLive(uint32_t index,uint64_t generation,uint64_t sequence) {
-  auto& s=*state_;std::lock_guard<std::mutex> lock(s.mutex);
+  auto& s=*state_;HV0_LOCK(lock,s.mutex,"lock.release_live");
   if(!s.live_slots.Release(index,generation,sequence))return HV_INPUT_INVALID;
   s.changed.notify_all();return HV_INPUT_OK;
 }
 void NativeVulkanImageService::FillProgress(HV_InputSourceProgressV1& progress) {
-  auto& s=*state_;std::lock_guard<std::mutex> lock(s.mutex);
+  auto& s=*state_;HV0_LOCK(lock,s.mutex,"lock.fill_progress");
   // Session owns real decoder/acquisition counters and the Input clock/state.
   progress.generation=s.generation;progress.live_published_frames=s.live_published;
   progress.analysis_published_frames=s.analysis_published;progress.analysis_claimed_frames=s.analysis_claimed;
@@ -370,11 +398,11 @@ void NativeVulkanImageService::FillProgress(HV_InputSourceProgressV1& progress) 
   }
 }
 void NativeVulkanImageService::DisableLive() {
-  auto& s=*state_;std::lock_guard<std::mutex> lock(s.mutex);
+  auto& s=*state_;HV0_LOCK(lock,s.mutex,"lock.disable_live");
   s.live_config.enabled=0;++s.live_revision;s.live_available=false;
   s.live_slots.Invalidate();s.changed.notify_all();
 }
 std::string NativeVulkanImageService::LiveError() {
-  auto& s=*state_;std::lock_guard<std::mutex> lock(s.mutex);return s.live_error;
+  auto& s=*state_;HV0_LOCK(lock,s.mutex,"lock.live_error");return s.live_error;
 }
 } // namespace hvinput

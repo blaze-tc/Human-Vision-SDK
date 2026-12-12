@@ -40,7 +40,8 @@ public:
         const HV_VideoFrame& frame,
         const Metadata& metadata,
         FrameSubmitStatus& status,
-        std::string& error) {
+        std::string& error,
+        Metadata* displaced = nullptr) {
         if (ValidateVideoFrame(&frame, error) != HV_OK) {
             return false;
         }
@@ -52,6 +53,8 @@ public:
         }
 
         latest_frame_slot_detail::CopyValidatedFrame(frame, pending_);
+        // Pair the displaced identity with this exact overwrite while the slot is locked.
+        if (has_pending_ && displaced) *displaced = pending_metadata_;
         pending_metadata_ = metadata;
         status = has_pending_ ? FrameSubmitStatus::kReplacedPending
                               : FrameSubmitStatus::kAccepted;

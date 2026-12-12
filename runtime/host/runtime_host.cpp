@@ -1,4 +1,5 @@
 #include "host/runtime_host.h"
+#include "../../native/diagnostics/stage0_trace.h"
 #include <exception>
 #include <algorithm>
 #include <chrono>
@@ -139,7 +140,15 @@ bool RuntimeHost::Submit(const HV_VideoFrame& frame, const FrameEnvelope& envelo
     metadata.roi_count = count;
     if (count != 0) std::copy_n(rois, count, metadata.rois.begin());
     FrameSubmitStatus status;
+#if defined(HV_STAGE0_TRACE)
+    FrameJobMetadata displaced{};
+    if (!slot_->Submit(frame, metadata, status, error, &displaced)) return false;
+    if(status==FrameSubmitStatus::kReplacedPending)
+        HV0_EVENT("host_replaced",hvstage0::Identity(displaced.envelope),displaced.roi_count);
+#else
     if (!slot_->Submit(frame, metadata, status, error)) return false;
+#endif
+    HV0_EVENT("host_submit",hvstage0::Identity(metadata.envelope),count,status==FrameSubmitStatus::kReplacedPending);
     last_submitted_frame_ = frame.frame_id;
     last_submitted_time_ = frame.timestamp_us;
     return true;
@@ -215,6 +224,7 @@ void RuntimeHost::Run(uint32_t index) {
         output.hands = next.hands; output.hand_capacity = HV_MAX_PEOPLE * 2;
         char message[1024]{};
         HV_ErrorBufferV1 buffer{sizeof(buffer), HV_PLUGIN_API_V1, message, sizeof(message)};
+        HV0_SCOPE(pipelineTime,"pipeline",hvstage0::Identity(metadata.envelope));
         HV_Result status = HV_ERR_INTERNAL;
         try {
             if(prepared_images_enabled_){
@@ -239,6 +249,7 @@ void RuntimeHost::Run(uint32_t index) {
         if (status != HV_OK || output.body_count > static_cast<uint32_t>(max_bodies_) || output.hand_count > HV_MAX_PEOPLE * 2) {
             ++errors_;
             std::lock_guard<std::mutex> lock(result_mutex_);
+            HV0_EVENT("pipeline_failed",hvstage0::Identity(metadata.envelope),status);
             error_ = *message ? message : "Pipeline returned an error or invalid output count"; continue;
         }
         next.source_frame_id = frame.frame_id; next.source_timestamp_us = frame.timestamp_us;
@@ -250,7 +261,7 @@ void RuntimeHost::Run(uint32_t index) {
         {
             std::lock_guard<std::mutex> lock(result_mutex_);
             if(worker_count_>1&&has_result_&&(next.source_frame_id<=result_.source_frame_id||next.source_timestamp_us<=result_.source_timestamp_us)){
-                ++late_drops_;continue;
+                HV0_EVENT("late_completion",hvstage0::Identity(metadata.envelope));++late_drops_;continue;
             }
             next.sequence=++sequence_;
             result_ = next;
@@ -259,6 +270,8 @@ void RuntimeHost::Run(uint32_t index) {
             has_result_ = true;
             error_.clear();
         }
+        HV0_EVENT("pre_infer_us",hvstage0::Identity(metadata.envelope),int64_t(next.preprocess_ms*1000),int64_t(next.inference_ms*1000));
+        HV0_EVENT("post_us",hvstage0::Identity(metadata.envelope),int64_t(next.postprocess_ms*1000),next.body_count);
         completions_.Publish({next,metadata.envelope,diagnostics});
         completion_published=true;
     }

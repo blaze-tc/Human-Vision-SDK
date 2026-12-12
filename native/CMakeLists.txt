@@ -96,6 +96,11 @@ add_library(humanvision_internal STATIC
     src/tracking/center_iou_tracker.cpp)
 
 add_library(HumanVision::Internal ALIAS humanvision_internal)
+option(HV_STAGE0_TRACE "Private bounded frame timeline (not for release)" OFF)
+if(HV_STAGE0_TRACE)
+    target_sources(humanvision_internal PRIVATE diagnostics/stage0_trace.cpp)
+    target_compile_definitions(humanvision_internal PRIVATE HV_STAGE0_TRACE=1)
+endif()
 if(HV_USE_QNN)
     target_compile_definitions(humanvision_internal PUBLIC HV_USE_QNN)
 endif()
