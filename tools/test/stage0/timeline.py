@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 
 from baseline import HEADERS
+from frame_pacing import frame_intervals, wait_union
 
 META = {"trace_end", "trace_limit", "trace_lost", "boot_sync"}
 PREFIX = ("session", "source", "generation", "epoch", "revision")
@@ -62,6 +63,9 @@ def integrity(events):
         stage, mod = e["stage"], e["module"]
         if e["end_us"] < e["begin_us"]:
             faults.add("invalid_span")
+        if stage.startswith("lock.") and (min(e["value"],e["aux"]) < 0 or
+                e["begin_us"]+e["value"]+e["aux"] > e["end_us"]):
+            faults.add("invalid_lock")
         if stage == "trace_limit" or (stage == "trace_lost" and e["value"]):
             faults.add(stage)
         if stage == "trace_end":
@@ -83,18 +87,6 @@ def distribution(values):
     def nearest(q):
         return ordered[math.ceil(len(ordered)*q/100)-1] if ordered else None
     return dict(n=len(ordered), p95=nearest(95), p99=nearest(99), maximum=nearest(100))
-
-
-def intervals(times):
-    return [b-a for a,b in zip(times, times[1:]) if a is not None and b is not None and b > a]
-
-
-def wait_union(spans):
-    total = last = 0
-    for begin, end in sorted(spans):
-        total += max(0, end-max(begin, last))
-        last = max(last, end)
-    return total
 
 
 def project(e, fields):
@@ -128,7 +120,7 @@ def flow(events, bounds, name):
                 unexplained=initial+entered-finished-len(pending), unmatched_exits=unmatched)
 
 
-def summarize(events, start, end, frames=()):
+def summarize(events, start, end, frames=(), trace_ok=True):
     if end <= start:
         raise ValueError("interval must have positive duration")
     history = sorted((e for e in events if e["end_us"] < end), key=lambda e:e["end_us"])
@@ -183,9 +175,7 @@ def summarize(events, start, end, frames=()):
         raise ValueError("split opening and race into separate intervals")
     if any(b["unity_us"] <= a["unity_us"] or b["unity_frame"] <= a["unity_frame"] for a,b in zip(sample,sample[1:])):
         raise ValueError("out-of-order or repeated Unity frames")
-    unity = intervals([f["unity_us"] for f in sample])
-    present = intervals([f["present_us"] if f["present_us"] is not None and start <= f["present_us"] < end else None
-                         for f in sample])
+    unity, present, pacing = frame_intervals(events, sample, start, end, trace_ok)
     long_counts = {str(t):sum(i>t for i in present) for t in (33300,50000,66700)}
     rates = {k: v*1000000/duration for k,v in counts.items() if k not in META}
     rates.update(fresh=len(fresh)*1000000/duration, raw_unique=len(seen)*1000000/duration)
@@ -197,9 +187,9 @@ def summarize(events, start, end, frames=()):
                 raw_unique=len(seen), unpaired_raw=unpaired, decoded_to_raw_us=distribution(ages),
                 identities=[dict(zip(PREFIX,k),fresh=n) for k,n in groups.items()],
                 longest_fresh_gap_us=max(b-a for a,b in zip(times,times[1:])),
-                main_wait_us=distribution(wait_union(v) for v in waits.values()) if len(mains)==1 else distribution([]),
+                main_wait_us=distribution(wait_union(v) for v in waits.values()) if trace_ok and len(mains)==1 else distribution([]),
                 spans_us={k:distribution(v) for k,v in spans.items()},
-                unity_interval_us=distribution(unity), present_interval_us=distribution(present),
+                whole_frame=pacing, unity_interval_us=distribution(unity), present_interval_us=distribution(present),
                 observed_frames=len(sample), gc_bytes=distribution(f["gc_bytes"] for f in sample if f.get("gc_bytes") is not None),
                 long_counts=long_counts if present else None,
                 long_per_min={k:v*60000000/duration for k,v in long_counts.items()} if present else None)
@@ -221,7 +211,9 @@ def analyse(run, start, end):
             faults.append("expected_two_native_files")
     if manifest["variant"] == "A0" and events:
         faults.append("unexpected_debug_trace")
-    report = summarize(events, start, end, frames)
+    report = summarize(events, start, end, frames, trace_ok=not faults)
+    if report["whole_frame"]["skipped_pairs"]:
+        faults.append("interrupted_frame_sequence")
     if len(report["identities"]) > 1:
         faults.append("split_identity")
     if any(start <= e["end_us"] < end and e["stage"] in ("unity_pause","unity_resume") for e in events):

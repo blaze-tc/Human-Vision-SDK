@@ -33,3 +33,13 @@ py -3 -B tools/test/stage0/timeline.py --run $run --start-us $begin --end-us $en
 - `lock.*` 中 version 为进程内的锁标记，value 为等待，aux 为持有。以模块、标记、线程及区间核对持有者。只合并 UnityMain 同一帧重叠的同步等待。后台等帧、GPU fence 及推理时间分别列出。`live_ready/borrow/sample_submit/sample_complete` 依次记录就绪、借用、采样提交、确认完成。slot 为目标槽，version 为借用代次，value 为目标代次。原生 `live_target` 的 version 为目标代次，value 为设备代次。
 - `flows` 核算输入队列、调度、待转换和两路输出的期初在途、进入、互斥去向及期末在途。检查 `unexplained` 和 `unmatched_exits`。读者覆盖和采集缓冲丢失分开报告。不可从 DroppedFrames、平滑 body_fps 或兼容桥读回时间推测独立输入的限频或锁等待。
 - 返回码 2 表示采集缺口，查看 JSON 的 `faults`。返回 0 仅说明自动检查未命中。汇总时合并同阶段原始样本，不能平均各轮 P99。对比 P99、每分钟超 33.3/50/66.7 ms 的次数、GC、借用、采样和缺口，和首尾 A 的波动带比较。超出波动先复测。脚本始终保留 `baseline_frozen=false`，硬件证据和人工复核通过前不进入下一阶段。
+
+## 整个游戏画面停顿的复查顺序
+
+以跑道、角色和镜头同时停顿为首要症状。固定中档识别和原图，开场运镜与四人比赛分别采样。屏幕文字的游戏帧率约每秒统计一次，分析输入和新骨骼按 Unity 实际观察到的新序号计数。三者不能替代系统呈现时间和逐帧等待证据。
+
+- 查看 `whole_frame.details`。相邻 Unity 帧间隔或已匹配的真实呈现间隔大于 50 ms 就列一行，标明前后帧号、时间及 GC 分配字节。两项分别计数。无 `frames.csv` 实测行时，仅在诊断记录完整、会话唯一且 Unity 主线程唯一的条件下，使用 Runtime 的 `unity_update` 间隔。它测量 Manager 更新间隔，不能补填真实呈现。无系统呈现证据仍报 `no_presentation`。
+- 帧号不连续、暂停、恢复跨界时排除该对，检查 `skipped_pairs`。SDK 主线程区间与帧对不匹配、日志缺损或多个会话混用时，相关字段为 null。0 仅表示已记录区间没有测到对应耗时。时间戳和 Unity 帧号必须来自同一轮。不得把录像 PTS 伪装成设备呈现时间。
+- `main_wait_us` 是同步等待区间并集。`holder_overlaps` 仅列同一会话、库和锁标记，且不同线程的持有时间与主线程等待实际相交的记录。锁标记是哈希，需结合代码和系统跟踪复核。`main_observed_us` 包含 SDK 记录到的主线程调用，含嵌套回调与可能执行的业务代码。不能再加上等待时间。
+- `render_overlap_us` 和 `worker_overlap_us` 是其他线程上的时间重叠。看 `stage_us` 复核 AccessTexture、提交、回读、RKNN 等区间。各组可重叠，不相加。CPU 区间属于前一个 Unity 采样点到后一个采样点，呈现间隔另算，不能仅凭相邻时刻认定二者有因果关系。
+- 优先调查同一长帧上可重复观察的主线程等待。锁持有者对应回读才试 T51，对应会话提交或快照才试 T53/T54。渲染提交和呈现同时受阻时检验 T61。若游戏长帧仍在但这些区间都短，检查四路相机、冲刺特效、GC、GPU 排队和系统调度。后台等帧或 13–15 FPS 的新骨骼速率无法单独解释整屏停顿。
