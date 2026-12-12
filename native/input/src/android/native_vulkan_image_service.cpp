@@ -98,7 +98,15 @@ struct NativeVulkanImageService::State {
                     HV0_SCOPE(convert,"convert",hvstage0::Image(active.generation,sequence));
           ok=gpu.ConvertBranches(active,reservation.analysis,live_index,rotation,mirror,
             config.rotation_degrees,config.mirror_x!=0,capture_requested);
-                }
+#ifdef HV_STAGE0_TRACE
+          if(ok) {
+            const auto key=hvstage0::Image(active.generation,sequence);
+            const int mode=(reservation.analysis>=0?1:0)|(live_index>=0?2:0)|(capture_requested?4:0);
+            if(!gpu.timing.Read(gpu.device,[&](const char* label,int64_t ns){HV0_EVENT(label,key,ns,mode);}))
+              HV0_EVENT("gpu_time_missing",key,0,mode);
+          }
+#endif
+        }
       }catch(...) {ok=false;gpu.error="exception during native Vulkan conversion";}
       if(!ok)source.SetGpuError("native Vulkan image service",gpu.error.c_str());
       lock.lock();

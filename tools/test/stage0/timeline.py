@@ -120,6 +120,49 @@ def flow(events, bounds, name):
                 unexplained=initial+entered-finished-len(pending), unmatched_exits=unmatched)
 
 
+def conversion_timing(window):
+    """Group queue timestamp deltas by actual branch mask. Never align device ticks to a CPU clock."""
+    paths = {1:"analysis", 2:"live", 3:"both", 5:"analysis_capture", 7:"both_capture"}
+    metrics = {"gpu_total_ns", "gpu_analysis_ns", "gpu_live_ns",
+               "gpu_live_copy_ns", "gpu_post_analysis_ns"}
+    samples, publication = defaultdict(list), defaultdict(list)
+    missing = 0
+    for e in window:
+        if e["module"] != "input":
+            continue
+        stage = e["stage"]
+        key = project(e, ("session","generation","frame","tid"))
+        if stage in metrics:
+            samples[key].append(e)
+        elif stage == "gpu_time_missing":
+            missing += 1
+        elif stage in ("analysis_selected","analysis_published"):
+            publication[key].append(e)
+    buckets = defaultdict(lambda: defaultdict(list))
+    incomplete = 0
+    for key, points in samples.items():
+        mode = points[0]["aux"]
+        required = {"gpu_total_ns"}
+        if mode & 1:
+            required.add("gpu_analysis_ns")
+        if mode & 2:
+            required.update(("gpu_live_ns","gpu_live_copy_ns"))
+        if (mode & 3) == 3:
+            required.add("gpu_post_analysis_ns")
+        if (mode not in paths or len(points)!=len(required) or {e["stage"] for e in points}!=required
+                or any(e["aux"]!=mode or e["value"]<0 for e in points)):
+            incomplete += 1
+            continue
+        bucket = buckets[paths[mode]]
+        for e in points:
+            bucket[e["stage"]].append(e["value"])
+        pair = publication.get(key, ())
+        if mode & 1 and [e["stage"] for e in pair] == ["analysis_selected","analysis_published"]:
+            bucket["selection_to_publication_us"].append(pair[1]["end_us"]-pair[0]["end_us"])
+    return dict(missing=missing, incomplete=incomplete,
+                paths={p:{k:distribution(v) for k,v in fields.items()} for p,fields in buckets.items()})
+
+
 def summarize(events, start, end, frames=(), trace_ok=True):
     if end <= start:
         raise ValueError("interval must have positive duration")
@@ -189,6 +232,7 @@ def summarize(events, start, end, frames=(), trace_ok=True):
                 longest_fresh_gap_us=max(b-a for a,b in zip(times,times[1:])),
                 main_wait_us=distribution(wait_union(v) for v in waits.values()) if trace_ok and len(mains)==1 else distribution([]),
                 spans_us={k:distribution(v) for k,v in spans.items()},
+                gpu_conversion=conversion_timing(window) if trace_ok else None,
                 whole_frame=pacing, unity_interval_us=distribution(unity), present_interval_us=distribution(present),
                 observed_frames=len(sample), gc_bytes=distribution(f["gc_bytes"] for f in sample if f.get("gc_bytes") is not None),
                 long_counts=long_counts if present else None,

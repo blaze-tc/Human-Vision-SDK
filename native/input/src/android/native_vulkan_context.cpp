@@ -123,6 +123,10 @@ bool NativeVulkanContext::Open(const HV_InputNativeOptionsV1 &config,bool readba
       VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
       VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME};
   uint64_t allocation_usage = 0;
+#ifdef HV_STAGE0_TRACE
+  uint32_t timestamp_bits=0;
+  float timestamp_period=0;
+#endif
   for (auto candidate : devices) {
     VkPhysicalDeviceIDProperties ids{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -219,6 +223,10 @@ bool NativeVulkanContext::Open(const HV_InputNativeOptionsV1 &config,bool readba
     identity.vendor_id = props.properties.vendorID;
     identity.device_id = props.properties.deviceID;
     identity.queue_family = family;
+#ifdef HV_STAGE0_TRACE
+    timestamp_bits=queues[family].timestampValidBits;
+    timestamp_period=props.properties.limits.timestampPeriod;
+#endif
     identity.ycbcr_enabled = identity.ahb_enabled = identity.foreign_enabled =
         identity.sync_fd_enabled = 1;
     allocation_usage = usage.androidHardwareBufferUsage |
@@ -237,6 +245,10 @@ bool NativeVulkanContext::Open(const HV_InputNativeOptionsV1 &config,bool readba
 #undef LOAD
   if (!LoadFunctions(device, instance_, proc_))
     return Fail("missing native Vulkan conversion entry point");
+#ifdef HV_STAGE0_TRACE
+  const bool timed=timing.Open(GetDeviceProcAddr,device,timestamp_bits,timestamp_period);
+  HV0_EVENT("gpu_time_enabled",{},timed,timestamp_bits);
+#endif
   importer.device = device;
   importer.physical_device = physical;
   GetDeviceQueue(device, identity.queue_family, 0, &queue_);
@@ -460,6 +472,13 @@ bool NativeVulkanContext::PrepareLive(uint32_t width,uint32_t height) {
      !(properties.externalMemoryProperties.externalMemoryFeatures&VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)||
      width>caps.imageFormatProperties.maxExtent.width||height>caps.imageFormatProperties.maxExtent.height)
     return Fail("Original live RGBA8 extent or sampled/transfer import unsupported");
+#ifdef HV_STAGE0_TRACE
+  uint64_t storage_usage{};
+  const bool supported=ProbeLiveStorage(inspect,physical,format,width,height,storage_usage);
+  __android_log_print(ANDROID_LOG_INFO,"HVInput","Live storage query %ux%u importable=%d usage=%llx",
+      width,height,int(supported),static_cast<unsigned long long>(storage_usage));
+  HV0_EVENT("live_storage_probe",{},supported,static_cast<int64_t>(storage_usage));
+#endif
   std::array<NativeRgbaSlot,3> next{};
   VkImage scratch{};VkDeviceMemory memory{};VkImageView view{};
   bool ready=MakeScratch(width,height,scratch,memory,view);
@@ -508,6 +527,9 @@ bool NativeVulkanContext::PrepareCapture(uint32_t width, uint32_t height) {
 }
 NativeVulkanContext::~NativeVulkanContext() {
   // Session release is gated on true GPU retirement.
+#ifdef HV_STAGE0_TRACE
+  timing.Close(device);
+#endif
   cache.RemoveAll();
   cache.Collect();
   for (auto &slot : slots)DestroyOutput(slot);
@@ -578,6 +600,9 @@ void NativeVulkanContext::RecordOutput(AndroidDecodedImage &source, CacheEntry &
   VkImageCopy copy{};
   copy.srcSubresource=copy.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
   copy.extent={width,height,1};
+#ifdef HV_STAGE0_TRACE
+  if(descriptor==2)timing.Mark(command_,NativeGpuTiming::LiveReady);
+#endif
   if(external_image)
     CmdCopyImage(command_,scratch,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                  slot.image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
@@ -743,6 +768,9 @@ bool NativeVulkanContext::ConvertBranches(AndroidDecodedImage &source,int analys
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   if(!Check(BeginCommandBuffer(command_,&begin),"begin conversion command"))return false;
+#ifdef HV_STAGE0_TRACE
+  timing.Begin(command_);
+#endif
   auto* resource=static_cast<Imported*>(entry->resource);
   auto acquire=Barrier(resource->image,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     0,VK_ACCESS_SHADER_READ_BIT,VK_QUEUE_FAMILY_FOREIGN_EXT,identity.queue_family);
@@ -751,8 +779,14 @@ bool NativeVulkanContext::ConvertBranches(AndroidDecodedImage &source,int analys
   CmdBindPipeline(command_,VK_PIPELINE_BIND_POINT_COMPUTE,resource->pipeline);
   if(analysis)RecordOutput(source,*entry,*analysis,scratch_,scratch_view_,scratch_used_,
     width_,height_,0,rotation,mirror);
+#ifdef HV_STAGE0_TRACE
+  if(analysis)timing.Mark(command_,NativeGpuTiming::Analysis);
+#endif
   if(live)RecordOutput(source,*entry,*live,live_scratch_,live_scratch_view_,live_scratch_used_,
     live_width_,live_height_,2,live_rotation,live_mirror);
+#ifdef HV_STAGE0_TRACE
+  if(live)timing.Mark(command_,NativeGpuTiming::LiveDone);
+#endif
   if(capturing_)RecordCapture(source,*entry,rotation,mirror);
   // The decoded AImage/AHB is acquired and returned exactly once for both
   // branches. No second VkDevice samples the PRIVATE decoder image.
@@ -760,6 +794,9 @@ bool NativeVulkanContext::ConvertBranches(AndroidDecodedImage &source,int analys
     VK_ACCESS_SHADER_READ_BIT,0,identity.queue_family,VK_QUEUE_FAMILY_FOREIGN_EXT);
   CmdPipelineBarrier(command_,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
     0,0,nullptr,0,nullptr,1,&release);
+#ifdef HV_STAGE0_TRACE
+  timing.Mark(command_,NativeGpuTiming::End);
+#endif
   return Check(EndCommandBuffer(command_),"end conversion command")&&RunFence(analysis,live,source,*entry);
 }
 } // namespace hvinput

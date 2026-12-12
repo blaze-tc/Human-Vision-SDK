@@ -43,3 +43,12 @@ py -3 -B tools/test/stage0/timeline.py --run $run --start-us $begin --end-us $en
 - `main_wait_us` 是同步等待区间并集。`holder_overlaps` 仅列同一会话、库和锁标记，且不同线程的持有时间与主线程等待实际相交的记录。锁标记是哈希，需结合代码和系统跟踪复核。`main_observed_us` 包含 SDK 记录到的主线程调用，含嵌套回调与可能执行的业务代码。不能再加上等待时间。
 - `render_overlap_us` 和 `worker_overlap_us` 是其他线程上的时间重叠。看 `stage_us` 复核 AccessTexture、提交、回读、RKNN 等区间。各组可重叠，不相加。CPU 区间属于前一个 Unity 采样点到后一个采样点，呈现间隔另算，不能仅凭相邻时刻认定二者有因果关系。
 - 优先调查同一长帧上可重复观察的主线程等待。锁持有者对应回读才试 T51，对应会话提交或快照才试 T53/T54。渲染提交和呈现同时受阻时检验 T61。若游戏长帧仍在但这些区间都短，检查四路相机、冲刺特效、GC、GPU 排队和系统调度。后台等帧或 13–15 FPS 的新骨骼速率无法单独解释整屏停顿。
+
+### 阶段 5 的 Vulkan 转换计时
+
+只有 `HV_STAGE0_TRACE=ON` 的 Android Input 会尝试创建时间戳池。没有时间戳能力、可选入口或查询池时继续使用原有转换。每次仍由转换工作线程等待原来的完成栅栏。之后读取带可用标记的 64 位查询结果，不加 WAIT，不在 Unity 线程查池。时间戳记录本身可能改变 GPU 并行度，最终对照还要关闭诊断。
+
+- 查看 `gpu_conversion.paths` 内的 `analysis`、`live`、`both`，单列带拍照请求的 `analysis_capture` 和 `both_capture`。原始事件的 `aux` 位 1、2、4 分别表示提交分析、提交 Live、请求拍照。`value` 是经过有效位回绕处理并乘设备周期后的纳秒差。
+- `gpu_total_ns` 覆盖整次转换。`gpu_analysis_ns` 包含源图获取屏障至分析尾标记。`gpu_live_ns` 从前一段结束至 Live 尾标记。`gpu_live_copy_ns` 是 Live 复制前至输出交接屏障后的间隔，包含依赖和屏障。`gpu_post_analysis_ns` 从双路分析尾标记到整次转换结束。区间互有包含，不能相加，也不能把它们直接当成可节省的显示时间。
+- 同一会话、代次、帧、工作线程下，从选中分析槽到发布的 CPU 时间单独用 `selection_to_publication_us` 表示。对照原有 `convert_fence_cpu`、`readback_copy`、`whole_frame` 及有实际呈现数据的长帧。GPU 没有和 CPU 做绝对时钟对齐。只比较相同设备、源、档位、场景和热状态。
+- `missing` 记录没有可用时间戳的转换，`incomplete` 记录窗口边缘、缺项、重复或模式不符的事件组。整段跟踪无效时结果为空。没有观测值不能按零耗时计。`live_storage_probe` 仅查询现有外部格式增加 STORAGE 后的导入支持与 usage，不能证明实际分配、两端导入、颜色与采样安全。

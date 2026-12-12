@@ -15,6 +15,42 @@ def row(stage, at, **kw):
 
 
 class TimelineTest(unittest.TestCase):
+    def test_conversion_timing_separates_paths_and_photos(self):
+        events = []
+        def point(frame, mode, stage, ns):
+            return row("gpu_"+stage+"_ns", 100+frame, module="input", frame=frame, aux=mode, value=ns)
+        for i,mode in enumerate((1,2,3,7),1):
+            events.append(point(i, mode, "total", 3000000))
+            if mode&1:
+                events += [point(i,mode,"analysis",1000000),
+                           row("analysis_selected",10,module="input",frame=i),
+                           row("analysis_published",200+i,module="input",frame=i)]
+            if mode&2:
+                events += [point(i,mode,"live",1600000),point(i,mode,"live_copy",400000)]
+            if mode&3==3:
+                events.append(point(i,mode,"post_analysis",2000000))
+        s = tl.summarize(events,0,1000)["gpu_conversion"]
+        self.assertEqual(s["incomplete"],0)
+        self.assertEqual(s["paths"]["both"]["gpu_live_copy_ns"]["p99"],400000)
+        self.assertEqual(s["paths"]["both"]["gpu_post_analysis_ns"]["n"],1)
+        self.assertEqual(s["paths"]["both"]["selection_to_publication_us"]["p95"],193)
+        self.assertEqual(s["paths"]["both_capture"]["gpu_total_ns"]["n"],1)
+        self.assertNotIn("gpu_analysis_ns",s["paths"]["live"])
+        self.assertNotIn("gpu_live_ns",s["paths"]["analysis"])
+
+    def test_conversion_timing_rejects_missing_duplicate_and_cross_generation(self):
+        points = [row("gpu_time_missing",1,frame=1,aux=3,module="input"),
+                  row("gpu_total_ns",2,frame=2,aux=1,module="input",value=100),
+                  row("gpu_analysis_ns",3,frame=2,aux=1,module="input",value=10,generation=2),
+                  row("gpu_total_ns",4,frame=3,aux=1,module="input",value=90),
+                  row("gpu_total_ns",5,frame=3,aux=1,module="input",value=95),
+                  row("gpu_analysis_ns",6,frame=3,aux=1,module="input",value=60)]
+        s = tl.summarize(points,0,100)["gpu_conversion"]
+        self.assertEqual(s["missing"],1)
+        self.assertEqual(s["incomplete"],3)
+        self.assertFalse(s["paths"])
+        self.assertIsNone(tl.summarize(points,0,100,trace_ok=False)["gpu_conversion"])
+
     def test_rate_and_replacement_are_independent(self):
         events = []
         for i in range(600):

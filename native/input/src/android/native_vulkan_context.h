@@ -1,6 +1,9 @@
 #pragma once
 #include "humanvision_input_native.h"
 #include "input_conversion.h"
+#ifdef HV_STAGE0_TRACE
+#include "native_vulkan_timing.h"
+#endif
 #include <string>
 namespace hvinput {
 struct NativeRgbaSlot {
@@ -74,6 +77,9 @@ class NativeVulkanContext : public InputConversionApi {
   bool RunFence(NativeRgbaSlot *, NativeRgbaSlot *, AndroidDecodedImage &, CacheEntry &);
 
 public:
+#ifdef HV_STAGE0_TRACE
+  NativeGpuTiming timing;
+#endif
   VkDevice device{};
   VkPhysicalDevice physical{};
   InputBufferRegistry registry;
