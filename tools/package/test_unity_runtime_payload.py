@@ -26,6 +26,19 @@ class RuntimePayloadTests(unittest.TestCase):
         self.assertEqual(files['package/RuntimeData/body.onnx'], model)
         self.assertEqual(unity_runtime_payload(result), result)
 
+    def test_hidden_and_absent_folder_meta_are_not_imported(self):
+        folder = b'fileFormatVersion: 2\nfolderAsset: yes\n'
+        files = {'package/Documentation~.meta': folder,
+                 'package/Documentation~/guide.md': b'guide',
+                 'package/Samples~.meta': folder,
+                 'package/Samples~/Demo/main.unity.meta': b'scene',
+                 'package/Models.meta': folder,
+                 'package/Runtime.meta': folder,
+                 'package/Runtime/component.cs': b'script'}
+        result = unity_runtime_payload(files)
+        self.assertEqual(set(files) - set(result), {
+            'package/Documentation~.meta', 'package/Samples~.meta', 'package/Models.meta'})
+
     def test_reject_two_roots_and_leave_input_alone(self):
         with self.assertRaises(ValueError):
             unity_runtime_payload({'package/RuntimeData/a': b'one',

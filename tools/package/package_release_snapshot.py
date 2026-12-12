@@ -317,6 +317,13 @@ def add_member(archive, name, payload):
 
 def unity_runtime_payload(files):
     """Hide native model graphs from Unity importers in the UPM transport only."""
+    # Unity ignores tilde folders. Top-level .meta companions for them or
+    # empty directories (not carried by a TGZ) otherwise look like orphans.
+    folders = {name.split('/')[1] for name in files if name.count('/') > 1}
+    files = {name: value for name, value in files.items()
+             if not (name.count('/') == 1 and name.endswith('.meta') and
+                     b'folderAsset: yes' in value and
+                     (name.endswith('~.meta') or name.split('/')[1][:-5] not in folders))}
     prefix = 'package/RuntimeData/'
     if not any(name.startswith(prefix) for name in files):
         return files
@@ -432,8 +439,7 @@ def build(root, output, authority, authority_path=None):
     for name, version in zip(PACKAGES, (VERSION, INPUT_VERSION)):
         package = root / 'upm' / name
         files = {'package/' + rel: (package / rel).read_bytes() for rel in file_hashes(package)}
-        if name == PACKAGES[0]:
-            files = unity_runtime_payload(files)
+        files = unity_runtime_payload(files)
         path = output / (name + '-' + version + '.tgz')
         write_tgz(path, files)
         verify_tgz(path, files)
