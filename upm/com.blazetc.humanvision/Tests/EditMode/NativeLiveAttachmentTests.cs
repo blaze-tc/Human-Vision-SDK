@@ -7,6 +7,31 @@ namespace HumanVision.Tests
 {
     public sealed class NativeLiveAttachmentTests
     {
+        [Test] public void OnlyKnownCpuImageServiceMapsLegacyNoDataToUnsupported() {
+            Assert.AreEqual(RuntimeControlBindings.Unsupported, HumanVisionRuntimeControl.DecoderStatus(RuntimeControlBindings.NoData, "native-cpu-rgba"));
+            Assert.AreEqual(RuntimeControlBindings.NoData, HumanVisionRuntimeControl.DecoderStatus(RuntimeControlBindings.NoData, "native-vulkan"));
+            Assert.AreEqual(RuntimeControlBindings.NoData, HumanVisionRuntimeControl.DecoderStatus(RuntimeControlBindings.NoData, null));
+            Assert.AreEqual(RuntimeControlBindings.Busy, HumanVisionRuntimeControl.DecoderStatus(RuntimeControlBindings.Busy, "native-cpu-rgba"));
+            Assert.AreEqual(RuntimeControlBindings.Ok, HumanVisionRuntimeControl.DecoderStatus(RuntimeControlBindings.Ok, "native-cpu-rgba"));
+        }
+        [Test] public void OnlyMissingDecoderApiCanUseRuntimeIdentityAlone() {
+            var decoder = new HumanVisionSourceProgress { SourceId = 91, Generation = 9, ConfigEpoch = 2, Streaming = true };
+            Assert.IsTrue(HumanVisionSdk.MatchesDecoder(RuntimeControlBindings.Unsupported, default, 91, 9, 2));
+            Assert.IsTrue(HumanVisionSdk.MatchesDecoder(0, decoder, 91, 9, 2));
+            Assert.IsFalse(HumanVisionSdk.MatchesDecoder(0, decoder, 91, 8, 2));
+            Assert.IsFalse(HumanVisionSdk.MatchesDecoder(0, decoder, 91, 9, 1));
+            Assert.IsFalse(HumanVisionSdk.MatchesDecoder(0, decoder, 92, 9, 2));
+            Assert.IsFalse(HumanVisionSdk.MatchesDecoder(RuntimeControlBindings.NoData, decoder, 91, 9, 2));
+            Assert.IsFalse(HumanVisionSdk.MatchesDecoder(RuntimeControlBindings.Busy, decoder, 91, 9, 2));
+            decoder.Streaming = false;
+            Assert.IsFalse(HumanVisionSdk.MatchesDecoder(0, decoder, 91, 9, 2));
+        }
+        [Test] public void StopTimeoutNeverFakesCompletion() {
+            Assert.IsFalse(HumanVisionSdkLifetime.WaitExpired(true, false, 4.999));
+            Assert.IsTrue(HumanVisionSdkLifetime.WaitExpired(true, false, 5));
+            Assert.IsFalse(HumanVisionSdkLifetime.WaitExpired(true, true, 5));
+            Assert.IsFalse(HumanVisionSdkLifetime.WaitExpired(false, false, 6));
+        }
         private sealed class Provider : INativeLiveAttachmentProvider, INativeLiveConsumerApi {
             internal int Calls, BusyUntil = 2, Creates, Failure;
             internal uint Width, Height;
@@ -14,9 +39,10 @@ namespace HumanVision.Tests
                 binding = new RuntimeLiveBindingNative { SourceId = 77 }; Width = config.MaxWidth; Height = config.MaxHeight;
                 return ++Calls <= BusyUntil ? RuntimeControlBindings.Busy : Failure;
             }
-            public INativeLiveConsumerApi CreateConsumer(RuntimeLiveBindingNative binding) { ++Creates; return this; }
+            public INativeLiveConsumerApi CreateConsumer(RuntimeLiveBindingNative binding) { ++Creates; if(ThrowOnCreate)throw new System.InvalidOperationException("attach interrupted");return this; }
             public bool TryGetSourceProgress(out HumanVisionSourceProgress progress) { progress = new HumanVisionSourceProgress { SourceId = 77, Generation = 1, Streaming = true, State = 2, DecodedFrames = 100 }; return true; }
-            internal bool WithImage;
+            internal bool WithImage, ThrowOnCreate;
+            internal int Closes, Releases;
             internal ulong Target;
             public InputSourceState State { get; set; } = InputSourceState.Streaming;
             public string LastError => "";
@@ -33,9 +59,30 @@ namespace HumanVision.Tests
             public int ReleaseSlot(uint slot,ulong generation,ulong sequence) => 0;
             public int RetireTargets() => 0;
             public bool TargetsRetired => true;
-            public int Close() => 0;
-            public bool TryRelease() => true;
+            public int Close() {Closes++;return 0;}
+            public bool TryRelease() {Releases++;return true;}
             public void PumpRenderEvent() { }
+        }
+        [Test] public void ReservedEventInterruptedBeforeRecordingDoesNotStrandTheHandle() {
+            int reserves=0,issued=0;
+            Assert.Throws<System.Exception>(()=>RuntimeLivePreviewConsumer.RecordThenReserve(
+                ()=>throw new System.Exception("record"),()=>{reserves++;return true;},()=>issued++));
+            Assert.AreEqual(0,reserves);
+            Assert.False(RuntimeLivePreviewConsumer.RecordThenReserve(()=>{},()=>false,()=>issued++));
+            Assert.AreEqual(0,issued);
+            Assert.True(RuntimeLivePreviewConsumer.RecordThenReserve(()=>{},()=>true,()=>issued++));
+            Assert.AreEqual(1,issued);
+        }
+        [Test] public void AttachThenThrowRetiresOwnedHandleOnce() {
+            var go=new GameObject("interrupted attachment");go.SetActive(false);
+            var source=go.AddComponent<HumanVisionNativeFrameSource>();
+            var provider=new Provider{BusyUntil=0,ThrowOnCreate=true};
+            try {
+                Assert.DoesNotThrow(()=>source.ConfigureLive(provider,true,false,0,0));
+                source.Tick();source.Close();source.Tick();
+                Assert.That(source.PreviewError,Does.Contain("attach interrupted"));
+                Assert.That(provider.Closes,Is.EqualTo(1));Assert.That(provider.Releases,Is.EqualTo(1));
+            } finally {Object.DestroyImmediate(go);}
         }
         [Test] public void MetadataDoesNotBorrowWhenSdkReadsPublishedDimensions() {
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;

@@ -229,19 +229,24 @@ namespace HumanVision
                 Check(status, "native progress"); LastStats = stats; return true;
             }
         }
+        private int RefreshCapabilities(long now)
+        {
+            if (now < nextCapabilitiesAt && actualSource != null) return RuntimeControlBindings.Ok;
+            var caps = new RuntimeCapabilitiesNative { Size = (uint)Marshal.SizeOf<RuntimeCapabilitiesNative>(), Version = 1 };
+            int status = api.GetCapabilities(controller, ref caps);
+            if (status != RuntimeControlBindings.Ok) return status;
+            actualSource = caps.SourceText; actualImageService = caps.ImageServiceText;
+            actualBackend = SemanticBackend(caps.BackendText); fallbackReason = caps.FallbackText;
+            usesGpuImageService = caps.UsesGpuImageService != 0; nextCapabilitiesAt = now + 250000;
+            return status;
+        }
         internal bool TryGetProgress(out HumanVisionRuntimeProgress progress)
         {
             lock (gate) {
                 progress = default;
                 if (!TryGetStats(out var stats)) return false;
                 long now = RuntimeBindings.HV_RuntimeClockUs();
-                if (now >= nextCapabilitiesAt || actualSource == null) {
-                    var caps = new RuntimeCapabilitiesNative { Size = (uint)Marshal.SizeOf<RuntimeCapabilitiesNative>(), Version = 1 };
-                    Check(api.GetCapabilities(controller, ref caps), "native capabilities");
-                    actualSource = caps.SourceText; actualImageService = caps.ImageServiceText;
-                    actualBackend = SemanticBackend(caps.BackendText); fallbackReason = caps.FallbackText;
-                    usesGpuImageService = caps.UsesGpuImageService != 0; nextCapabilitiesAt = now + 250000;
-                }
+                Check(RefreshCapabilities(now), "native capabilities");
                 long capture = stats.Runtime.CaptureTimestampUs;
                 RuntimeObservationHeaderNative identity = default;
                 bool published = stats.Runtime.PublicationTimestampUs > 0 || stats.Runtime.SourceFrameId > 0;
@@ -268,13 +273,25 @@ namespace HumanVision
         }
         internal bool TryGetSourceProgress(out HumanVisionSourceProgress progress)
         {
+            int status = ReadSourceProgress(out progress);
+            if (status < 0) Check(status, "native source progress");
+            return status == RuntimeControlBindings.Ok;
+        }
+        // 旧版 Windows CPU 图像服务用 NoData 表示缺少独立解码进度。Vulkan 上仍严格区分忙和缺帧。
+        internal static int DecoderStatus(int status, string imageService) =>
+            status == RuntimeControlBindings.NoData && imageService == "native-cpu-rgba" ? RuntimeControlBindings.Unsupported : status;
+        internal int ReadSourceProgress(out HumanVisionSourceProgress progress)
+        {
             lock (gate) {
                 progress = default;
-                if (released || closeRequested || api.GetSourceProgress == null) return false;
+                if (released || closeRequested) return RuntimeControlBindings.NoData;
+                if (api.GetSourceProgress == null) return RuntimeControlBindings.Unsupported;
                 var value = new RuntimeSourceProgressNative { Size = (uint)Marshal.SizeOf<RuntimeSourceProgressNative>(), Version = 1 };
                 int result = api.GetSourceProgress(controller, ref value);
-                if (result == RuntimeControlBindings.NoData || result == RuntimeControlBindings.Unsupported || result == RuntimeControlBindings.Busy) return false;
-                Check(result, "native source progress"); progress = value.Managed; return true;
+                if (result == RuntimeControlBindings.NoData && RefreshCapabilities(RuntimeBindings.HV_RuntimeClockUs()) == RuntimeControlBindings.Ok)
+                    return DecoderStatus(result, actualImageService);
+                if (result == RuntimeControlBindings.Ok) progress = value.Managed;
+                return result;
             }
         }
         internal int AttachLivePreview(ref RuntimeLiveConfigNative config, out RuntimeLiveBindingNative binding)

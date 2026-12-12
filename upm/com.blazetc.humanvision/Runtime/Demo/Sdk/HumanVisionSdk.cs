@@ -198,13 +198,24 @@ namespace HumanVision
         internal bool HasNewEmptySplitPreviewResult(long sequence) =>
             ResultSequence > sequence && !CaptureAnalysisRuntimeViewFrames && (SeparateAnalysisSource != null || source is HumanVisionNativeFrameSource) &&
             manager != null && ResultSequence == manager.ResultSequence && manager.BodyCount == 0 && HasFreshResult;
+        private bool matchedColorWindow;
+        internal void UpdateMatchWindow(bool enabled)
+        {
+            matchedColorWindow = enabled && acceptResults && !CaptureAnalysisRuntimeViewFrames;
+            if (source is HumanVisionNativeFrameSource native)
+                native.UpdateMatchWindow(matchedColorWindow, manager != null ? manager.SourceFrameId : 0, revision);
+        }
         internal bool TryGetRuntimeViewResult(out HumanVisionTextureFrame input, out Texture color, out long inputFrameId)
         {
             color = null; inputFrameId = -1;
             if (source is HumanVisionNativeFrameSource native) {
-                TryGetInputFrame(-1, out input);
                 if (CaptureAnalysisRuntimeViewFrames || !HasFreshResult || manager == null || ResultSequence != manager.ResultSequence ||
-                    !native.TryGetMatchedFrame(manager.SourceFrameId, manager.ResultSourceId, manager.ResultGeneration, out var matched)) return false;
+                    !native.TryGetMatchedFrame(manager.SourceFrameId, manager.ResultSourceId, manager.ResultGeneration, out var matched)) {
+                    // 叠加模式需要确认保留帧的来源。仅配对彩色时，缺帧无需借用最新纹理。
+                    input = default;
+                    if (!matchedColorWindow) TryGetInputFrame(-1, out input);
+                    return false;
+                }
                 input = matched; color = matched.Texture; inputFrameId = matched.FrameId; return true;
             }
             return TryGetInputFrame(-1, out input) && HasFreshResult &&
@@ -320,7 +331,15 @@ namespace HumanVision
             }
             // 资源与配置验证结束后才能退役当前输入。取消旧操作后重新领取 token。
             BeginStop(false); token = ++operation;
-            while (retirement != null && !retirement.Complete) yield return null;
+            while (retirement != null && !retirement.Complete && token == operation) {
+                if (retirement.TimedOut) {
+                    pending?.Abandon();
+                    if (ReferenceEquals(initialization, pending)) initialization = null;
+                    ReportRetirementTimeout();
+                    yield break;
+                }
+                yield return null;
+            }
             if (token != operation || !isActiveAndEnabled) { pending?.Abandon(); if (ReferenceEquals(initialization, pending)) initialization = null; yield break; }
             State = HumanVisionSdkState.Preparing; preparedRoot = root;
             var go = new GameObject(name + " Runtime Host");
@@ -366,6 +385,7 @@ namespace HumanVision
             try {
                 if (manager.UsesIndependentInput) {
                     var nativeSource = go.AddComponent<HumanVisionNativeFrameSource>();
+                    nativeSource.LiveTimeoutUs = (long)Math.Min(60000, Math.Max(1000, candidate.InputOpenTimeoutSeconds * 1000)) * 1000L;
                     nativeSource.Configure(manager, candidate.PreviewEnabled, candidate.Input.Mirror,
                         candidate.Input.RequestedWidth, candidate.Input.RequestedHeight); source = nativeSource;
                 } else switch (candidate.SourceKind) {
@@ -490,7 +510,18 @@ namespace HumanVision
         public IEnumerator StopSdk()
         {
             BeginStop();
-            while (retirement != null && !retirement.Complete) yield return null;
+            var owner = retirement;
+            while (owner != null && !owner.Complete && owner == retirement) {
+                if (owner.TimedOut) { ReportRetirementTimeout(); yield break; }
+                yield return null;
+            }
+        }
+        private void ReportRetirementTimeout()
+        {
+            stopAfterRetirement = true;
+            if (State == HumanVisionSdkState.Error) return;
+            State = HumanVisionSdkState.Error;
+            Error("SDK 停止超过 5 秒，后台仍在等待资源安全退役。请等待 Stopped 后再启动。" + retirement.RetirementDiagnostics);
         }
         /// <summary>销毁 Runtime 资源的可等待入口，与 StopSdk 相同；不会销毁用户的总控物体。</summary>
         public IEnumerator Shutdown() => StopSdk();
@@ -498,7 +529,7 @@ namespace HumanVision
         {
             stopAfterRetirement = discardCandidate;
             if (discardCandidate) { initialization?.Abandon(); initialization = null; }
-            ++operation; pendingResult = 0; acceptResults = sourceFresh = false; sourceId = sourceGeneration = 0;
+            ++operation; pendingResult = 0; matchedColorWindow = acceptResults = sourceFresh = false; sourceId = sourceGeneration = 0;
             selectedRtspStream = default;
             ResetFrameRates(Time.realtimeSinceStartupAsDouble);
             raw?.Clear(); sampled?.Clear(); RefreshIdentityEvents();
@@ -515,10 +546,17 @@ namespace HumanVision
                 });
             } else if (retirement == null || retirement.Complete) State = discardCandidate ? HumanVisionSdkState.Stopped : HumanVisionSdkState.Preparing;
         }
+        // 只有明确缺少独立解码接口时，才允许沿用 Runtime 自身的身份检查。
+        internal static bool MatchesDecoder(int status, in HumanVisionSourceProgress decoder, ulong id, ulong generation, ulong epoch) =>
+            status == Interop.RuntimeControlBindings.Unsupported ||
+            (status == Interop.RuntimeControlBindings.Ok && decoder.Streaming && decoder.SourceId == id &&
+             decoder.Generation == generation && decoder.ConfigEpoch == epoch);
         private bool ObserveIndependentInput(double now)
         {
             if (!acceptResults || manager == null || !manager.UsesIndependentInput) return false;
-            bool streaming = manager.TryGetSourceProgress(out var decoder) && decoder.Streaming;
+            int status = manager.ReadSourceProgress(out var decoder);
+            bool streaming = status == Interop.RuntimeControlBindings.Ok && decoder.Streaming;
+            if (!streaming && status != Interop.RuntimeControlBindings.Unsupported) return false;
             bool admitted = manager.TryGetAdmittedFrame(in decoder, out ulong id, out ulong generation, out ulong frame);
             if (!streaming && !admitted) return false;
             // 解码流可先于首个分析结果就绪，切源判断优先使用解码端的身份。
@@ -538,7 +576,7 @@ namespace HumanVision
             double now = Time.realtimeSinceStartupAsDouble;
             bool freshInput = ObserveIndependentInput(now);
             var separate = SeparateAnalysisSource;
-            if (!freshInput && acceptResults && source != null && source.State == InputSourceState.Streaming &&
+            if (!freshInput && acceptResults && (manager == null || !manager.UsesIndependentInput) && source != null && source.State == InputSourceState.Streaming &&
                 TryGetRecognitionSourceFrame(-1, out var frame)) {
                 long inputNowUs = InputMonotonicClock.NowUs;
                 double validAgeUs = (active?.Recognition.MaximumResultAgeMilliseconds ?? 1000) * 1000d;
@@ -570,7 +608,8 @@ namespace HumanVision
             RefreshIdentityEvents();
             if (State == HumanVisionSdkState.Running && source?.State == InputSourceState.Error) {
                 string message = source.LastError;
-                if (source is RtspFrameSource || source is HumanVisionNativeFrameSource) message = "Original-resolution RTSP input is unavailable: " + message;
+                if (source is HumanVisionNativeFrameSource) message = "原生输入或推理会话已停止。" + message;
+                else if (source is RtspFrameSource) message = "Original-resolution RTSP input is unavailable: " + message;
                 BeginStop(); State = HumanVisionSdkState.Error; Error(message);
             }
         }
@@ -607,8 +646,14 @@ namespace HumanVision
             if (!acceptResults || manager == null || sequence <= minimumSequence || sequence != manager.ResultSequence) return;
             if (!manager.TryCopyRegionAssignments(regionIndices, out long currentRevision) || currentRevision != revision) return;
             if (manager.UsesIndependentInput) {
-                if (!manager.TryGetRuntimeProgress(out var progress)) {
+                int status = manager.ReadSourceProgress(out var decoder);
+                if (status == Interop.RuntimeControlBindings.Busy || status == Interop.RuntimeControlBindings.NoData ||
+                    !manager.TryGetRuntimeProgress(out var progress)) {
                     pendingResult = sequence; pendingFrame = Time.frameCount; return;
+                }
+                if (!MatchesDecoder(status, in decoder, manager.ResultSourceId, manager.ResultGeneration, manager.ResultConfigEpoch)) {
+                    sourceFresh = false;
+                    return;
                 }
                 if (!progress.Streaming || manager.ResultSourceId != progress.SourceId ||
                     manager.ResultGeneration != progress.Generation || manager.ResultConfigEpoch != progress.ConfigEpoch) return;
@@ -755,13 +800,17 @@ namespace HumanVision
         {
             decodedSize = default;
             nativeGeneration = 0;
-            if (IsRunning && manager != null && manager.UsesIndependentInput && manager.TryGetSourceProgress(out var sourceProgress) &&
-                frame.SourceId == sourceProgress.SourceId && frame.Generation == sourceProgress.Generation) {
-                decodedSize = new Vector2Int((int)sourceProgress.SourceWidth, (int)sourceProgress.SourceHeight);
-                nativeGeneration = sourceProgress.Generation; return decodedSize.x > 0 && decodedSize.y > 0;
-            }
-            if (IsRunning && manager != null && manager.UsesIndependentInput && frame.SourceId == manager.ResultSourceId && frame.Generation == manager.ResultGeneration) {
-                decodedSize = manager.IndependentDecodedSize; nativeGeneration = frame.Generation; return decodedSize.x > 0 && decodedSize.y > 0;
+            if (IsRunning && manager != null && manager.UsesIndependentInput) {
+                int status = manager.ReadSourceProgress(out var sourceProgress);
+                if (status == Interop.RuntimeControlBindings.Unsupported) {
+                    if (frame.SourceId != manager.ResultSourceId || frame.Generation != manager.ResultGeneration) return false;
+                    decodedSize = manager.IndependentDecodedSize;
+                } else {
+                    if (status != Interop.RuntimeControlBindings.Ok || !sourceProgress.Streaming ||
+                        frame.SourceId != sourceProgress.SourceId || frame.Generation != sourceProgress.Generation) return false;
+                    decodedSize = new Vector2Int((int)sourceProgress.SourceWidth, (int)sourceProgress.SourceHeight);
+                }
+                nativeGeneration = frame.Generation; return decodedSize.x > 0 && decodedSize.y > 0;
             }
             return IsRunning && source is RtspFrameSource rtsp && rtsp.TryGetDecodedGeometry(in frame, out decodedSize, out nativeGeneration);
         }

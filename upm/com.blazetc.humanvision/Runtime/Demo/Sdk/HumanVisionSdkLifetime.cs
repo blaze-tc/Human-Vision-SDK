@@ -12,10 +12,15 @@ namespace HumanVision
         internal bool Complete { get; private set; }
         internal string RetirementDiagnostics { get; private set; } = "";
         private bool retiring;
+        private double retirementStart;
+        internal static bool WaitExpired(bool retiring, bool complete, double elapsed) =>
+            retiring && !complete && elapsed >= 5;
+        internal bool TimedOut => WaitExpired(retiring, Complete, Time.realtimeSinceStartupAsDouble - retirementStart);
         internal void Retire(HumanVisionManager manager, VideoPlayerFrameSource bridge,
             IHumanVisionFrameSource source, System.Action complete)
         {
             if (retiring) return;
+            retirementStart = Time.realtimeSinceStartupAsDouble;
             retiring = true; bridge?.DetachUnifiedSource();
             StartCoroutine(WaitAndRelease(manager, bridge, source, complete));
         }

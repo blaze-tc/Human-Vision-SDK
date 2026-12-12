@@ -52,6 +52,10 @@ namespace HumanVision
             progress = default;
             return _session is HumanVisionRuntimeSession runtime && runtime.TryGetRuntimeProgress(out progress);
         }
+        internal int ReadSourceProgress(out HumanVisionSourceProgress progress) {
+            progress = default;
+            return _session is HumanVisionRuntimeSession runtime ? runtime.ReadSourceProgress(out progress) : Interop.RuntimeControlBindings.NoData;
+        }
         [Preserve]
         public bool TryGetSourceProgress(out HumanVisionSourceProgress progress) {
             progress = default; return _session is HumanVisionRuntimeSession runtime && runtime.TryGetSourceProgress(out progress);

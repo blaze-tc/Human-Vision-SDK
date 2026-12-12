@@ -65,6 +65,35 @@ namespace HumanVision.Tests
             yield return sdk.Initialize(Options());
             Assert.True(sdk.IsInitialized, sdk.LastError);
         }
+        [UnityTest] public IEnumerator StopTimeoutKeepsOwnershipUntilActualInputRelease()
+        {
+            yield return sdk.Initialize(Options());
+            Assert.True(sdk.IsInitialized, sdk.LastError);
+            var pending = new DeferredCloseSource();
+            typeof(HumanVisionSdk).GetField("source", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(sdk, pending);
+            int stopped = 0;
+            sdk.Stopped += () => stopped++;
+            var shutdown = sdk.Shutdown();
+            var start = Time.realtimeSinceStartupAsDouble;
+            try {
+                while (shutdown.MoveNext()) {
+                    Assert.Less(Time.realtimeSinceStartupAsDouble - start, 8, "Host wait must have a deadline");
+                    yield return null;
+                }
+                Assert.GreaterOrEqual(Time.realtimeSinceStartupAsDouble - start, 5);
+                Assert.AreEqual(HumanVisionSdkState.Error, sdk.State);
+                StringAssert.Contains("5", sdk.LastError);
+                Assert.AreEqual(InputSourceState.Closing, pending.State);
+                Assert.AreEqual(0, stopped);
+            } finally {
+                pending.FinishClose();
+            }
+            for (int i = 0; i < 8 && stopped == 0; ++i) yield return null;
+            Assert.AreEqual(1, stopped);
+            Assert.AreEqual(HumanVisionSdkState.Stopped, sdk.State);
+            yield return sdk.Initialize(Options());
+            Assert.True(sdk.IsInitialized, sdk.LastError);
+        }
         [UnityTest] public IEnumerator InvalidApplyKeepsActiveNativeConfiguration()
         {
             yield return sdk.Initialize(Options()); Assert.True(sdk.IsInitialized, sdk.LastError);

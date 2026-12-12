@@ -204,6 +204,7 @@ namespace HumanVision
         private void LateUpdate()
         {
             if (drawing == null || unloading || presentationMode == HumanVisionRuntimePresentationMode.Disabled) return;
+            Sdk.UpdateMatchWindow(presentationMode == HumanVisionRuntimePresentationMode.MatchedColor);
             if (!Sdk.TryGetRuntimeViewResult(out var input, out var color, out long inputFrameId)) {
                 if (RetainLastOverlayDuringPairGaps && current.OverlayTexture != null && CanDisplay(in input)) {
                     if (pairAvailable) current = DisplayOnlyFrame();
@@ -250,6 +251,7 @@ namespace HumanVision
 
         private void ClearFrame(bool release)
         {
+            if (release) Sdk?.UpdateMatchWindow(false);
             Sdk?.ReleaseRuntimeViewColor(in currentInput);
             if (published || release && drawing?.Target != null) drawing?.Clear(release);
             current = default; currentInput = default; currentBridge = null; published = pairAvailable = false;

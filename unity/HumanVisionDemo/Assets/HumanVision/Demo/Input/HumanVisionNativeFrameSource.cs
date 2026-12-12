@@ -9,6 +9,8 @@ namespace HumanVision.Demo
     // 单独更新 SDK 时兼容旧 Input。配套 Input 的同名实例方法优先，不借用纹理。
     internal static class LegacyLiveMetadata
     {
+        internal static void UpdateMatchWindow(this NativeLiveFrameConsumer consumer, bool enabled, long observed, long revision) { }
+        internal static void SetLiveTimeout(this NativeLiveFrameConsumer consumer, long timeoutUs) { }
         internal static bool TryGetLiveMetadata(this NativeLiveFrameConsumer consumer,
             out int width, out int height, out ulong sequence)
         {
@@ -50,6 +52,9 @@ namespace HumanVision.Demo
         private ulong after, boundSource, boundGeneration, boundEpoch;
         private long lastPublication;
         private NativeLiveFrameConsumer live;
+        internal long LiveTimeoutUs = 5000000;
+        internal void UpdateMatchWindow(bool enabled, long observed, long revision) =>
+            live?.UpdateMatchWindow(enabled, observed, revision);
         private string liveError = "";
         private bool realtime;
         private bool liveAttachPending;
@@ -78,8 +83,20 @@ namespace HumanVision.Demo
             if (result == RuntimeControlBindings.Busy || result == RuntimeControlBindings.NoData) return;
             liveAttachPending = false;
             if (result != RuntimeControlBindings.Ok) { liveError = "Original-resolution GPU preview unavailable (" + result + "); install an Input plugin supporting source-original output. Decoder and analysis remain active."; return; }
-            var backend = liveProvider.CreateConsumer(binding);
-            live = new NativeLiveFrameConsumer(backend, binding.SourceId, liveConfig.Enabled != 0);
+            INativeLiveConsumerApi backend = null;
+            try {
+                backend = liveProvider.CreateConsumer(binding);
+                live = new NativeLiveFrameConsumer(backend, binding.SourceId, liveConfig.Enabled != 0);
+                live.SetLiveTimeout(LiveTimeoutUs);
+            } catch (Exception exception) {
+                liveError = exception.Message;
+                // Attach 成功后，即使托管对象初始化失败，仍由同一退役泵负责回收。
+                backend = backend ?? liveProvider as INativeLiveConsumerApi ??
+                    new RuntimeLivePreviewConsumer(manager, binding, true);
+                live = new NativeLiveFrameConsumer(backend, binding.SourceId, false);
+                live.Close();
+                live.Tick();
+            }
         }
         private sealed class ManagerLiveAttachment : INativeLiveAttachmentProvider {
             private readonly HumanVisionManager owner;

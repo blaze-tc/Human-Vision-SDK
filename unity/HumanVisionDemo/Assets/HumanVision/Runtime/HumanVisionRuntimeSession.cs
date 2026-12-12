@@ -40,6 +40,10 @@ namespace HumanVision
         internal string ProfileId => _config.Profile;
         internal RuntimeStatsV2Native StatsV2 => _nativeV2;
         internal bool UsesIndependentInput => _control != null && _config.NativeSource != null;
+        internal int ReadSourceProgress(out HumanVisionSourceProgress progress) {
+            progress = default;
+            return _control != null ? _control.ReadSourceProgress(out progress) : RuntimeControlBindings.NoData;
+        }
         internal bool TryGetSourceProgress(out HumanVisionSourceProgress progress) {
             progress = default; return _control != null && _control.TryGetSourceProgress(out progress);
         }

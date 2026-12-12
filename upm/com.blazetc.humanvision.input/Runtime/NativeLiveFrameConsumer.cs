@@ -47,6 +47,13 @@ namespace HumanVision.Input
     // decoder and cannot Open or claim an analysis publication through this API.
     internal sealed class NativeLiveFrameConsumer
     {
+        internal static LiveSamplingResult SignalResult(long bytes,int errno,ulong value)
+        {
+            if (bytes == -1 && errno == 11) return LiveSamplingResult.Pending; // EAGAIN
+            if (bytes == 8 && value == 1) return LiveSamplingResult.Retry;
+            if (bytes == 8 && value == 2) return LiveSamplingResult.Complete;
+            throw new InvalidOperationException("Live sampling notification failed. Resources retained. errno=" + errno);
+        }
         private sealed class VulkanSamplingFence : ILiveSamplingFence
         {
             // The existing Unity plugin event carries a private eventfd number.
@@ -54,7 +61,7 @@ namespace HumanVision.Input
             private const int SamplingEvent = 0x48570000, MaxDescriptor = 0xffff;
             private const int NonBlocking = 0x800, CloseOnExec = 0x80000;
             [DllImport("libc.so")] private static extern int eventfd(uint value, int flags);
-            [DllImport("libc.so")] private static extern IntPtr read(int fd, out ulong value, UIntPtr count);
+            [DllImport("libc.so", SetLastError = true)] private static extern IntPtr read(int fd, out ulong value, UIntPtr count);
             [DllImport("libc.so")] private static extern int close(int fd);
 
             private readonly INativeLiveSamplingEvents backend;
@@ -67,8 +74,11 @@ namespace HumanVision.Input
                 if (descriptor < 0)
                 {
                     int next = eventfd(0, NonBlocking | CloseOnExec);
-                    if (next < 0) return false;
-                    if (next > MaxDescriptor) { close(next); return false; }
+                    if (next < 0) throw new InvalidOperationException("Cannot allocate live sampling eventfd.");
+                    if (next > MaxDescriptor) {
+                        close(next);
+                        throw new InvalidOperationException("Live sampling descriptor exceeds the event range.");
+                    }
                     descriptor = next;
                 }
                 return backend.TryQueueSamplingEvent(SamplingEvent | descriptor);
@@ -76,9 +86,13 @@ namespace HumanVision.Input
 
             public LiveSamplingResult Poll()
             {
-                if (read(descriptor, out ulong result, new UIntPtr(8u)).ToInt64() != 8)
-                    return LiveSamplingResult.Pending;
-                return result == 2 ? LiveSamplingResult.Complete : LiveSamplingResult.Retry;
+                for (int attempt = 0; attempt < 4; ++attempt) {
+                    long bytes = read(descriptor, out ulong value, new UIntPtr(8u)).ToInt64();
+                    int errno = bytes < 0 ? Marshal.GetLastWin32Error() : 0;
+                    if (bytes == -1 && errno == 4) continue; // EINTR
+                    return SignalResult(bytes, errno, value);
+                }
+                return LiveSamplingResult.Pending;
             }
 
             public void Dispose()
@@ -119,7 +133,28 @@ namespace HumanVision.Input
         private readonly InputRetirementRegistration registration;
         private readonly ILiveSamplingFence samplingFence;
         private readonly bool submitsOnRender;
-        private bool samplingPending;
+        private bool samplingPending, samplingFailed, geometryReady, closeSent, retireSent;
+        private long samplingSince;
+        private int bindRetries;
+        private bool bindPending;
+        private long publicationUs, liveTimeoutUs = 5000000;
+        private Func<long> clock;
+        private long NowUs => clock == null ? InputMonotonicClock.NowUs : clock();
+        internal void SetLiveTimeout(long timeoutUs, Func<long> getTime = null) {
+            liveTimeoutUs = Math.Max(1L,timeoutUs); clock = getTime;
+        }
+        private bool Stale => latest >= 0 && NowUs - publicationUs >= liveTimeoutUs;
+        private int candidate = -1;
+        private long candidateSince, candidateRevision;
+        // 仅在同帧彩色图请求窗口中暂留一张已有的 RT。真实采样仍要等帧尾围栏。
+        internal void UpdateMatchWindow(bool enabledWindow, long observed, long revision) {
+            if (!enabledWindow || protectedSlot >= 0 || VisibleSlot == null) { candidate = -1; return; }
+            if (candidate >= 0 && (candidateRevision != revision || observed > slots[candidate].Frame.FrameId ||
+                NowUs - candidateSince >= liveTimeoutUs)) candidate = -1;
+            if (candidate < 0 && slots[latest].Frame.FrameId > observed) {
+                candidate = latest; candidateRevision = revision; candidateSince = NowUs;
+            }
+        }
         private NativeLiveGeometry geometry;
         private ulong targetGeneration, after;
         private int latest = -1, protectedSlot = -1;
@@ -168,9 +203,9 @@ namespace HumanVision.Input
         }
         internal bool Pending => !released || retirement.PendingResourceCount != 0;
         internal InputSourceState State => stopping ? (Pending ? InputSourceState.Closing : InputSourceState.Stopped) : api.State;
-        internal string LastError => error.Length > 0 ? error : api.LastError;
-        private Slot VisibleSlot => stopping || failed || retiringTargets ||
-            api.State != InputSourceState.Streaming || latest < 0 ? null : slots[latest];
+        internal string LastError => error.Length > 0 ? error : Stale ? "Live preview stopped advancing." : api.LastError;
+        private Slot VisibleSlot => stopping || failed || retiringTargets || !geometryReady ||
+            latest < 0 || Stale || api.State != InputSourceState.Streaming ? null : slots[latest];
 
         internal bool TryGetLiveMetadata(out int width, out int height, out ulong sequence)
         {
@@ -202,16 +237,29 @@ namespace HumanVision.Input
             try {
                 if (closing) { Progress(); return; }
                 if (!enabled || failed) return;
-                if (!api.TryGetGeometry(out var next)) { PumpNativeFrames(); return; }
+                if (candidate >= 0 && NowUs - candidateSince >= liveTimeoutUs) candidate = -1;
+                geometryReady = api.TryGetGeometry(out var next);
+                if (!geometryReady) {
+                    // 断流不能继续发布旧帧，但必须允许采样、复制和旧代资源退役。
+                    if (geometry.Generation != 0) {
+                        BeginTargetRetirement();
+                        ReleaseUnusedSlots();
+                        if (api.TargetsRetired && retirement.PendingResourceCount == 0) {
+                            DestroyRetiredTextures(); retiringTargets = retireSent = false; geometry = default; after = 0;
+                        } else PumpNativeFrames();
+                    }
+                    return;
+                }
                 if (geometry.Generation != 0 && (next.Generation != geometry.Generation || next.Width != geometry.Width || next.Height != geometry.Height)) BeginTargetRetirement();
                 ReleaseUnusedSlots();
                 if (retiringTargets) {
                     PumpNativeFrames();
                     if (!api.TargetsRetired || retirement.PendingResourceCount != 0) return;
-                    DestroyRetiredTextures(); retiringTargets = false; geometry = default; after = 0;
+                    DestroyRetiredTextures(); retiringTargets = retireSent = false; geometry = default; after = 0;
                     if (!api.TryGetGeometry(out next)) return;
                 }
                 if (geometry.Generation == 0) Allocate(next);
+                if (bindPending && !TryBind()) return;
                 if (api.TryPoll(after, out var frame)) Publish(frame);
                 ReleaseUnusedSlots();
                 PumpNativeFrames();
@@ -245,7 +293,15 @@ namespace HumanVision.Input
                 pointers[i] = texture.GetNativeTexturePtr();
                 if (pointers[i] == IntPtr.Zero) throw new InvalidOperationException("Realtime preview target has no native image.");
             }
-            Check(api.BindTargets(pointers, next.Width, next.Height, targetGeneration), "bind realtime targets");
+            bindPending = true;
+        }
+        private bool TryBind() {
+            // 暂时忙时保留本次已创建的纹理。下一次 Tick 先验证解码代次和尺寸再重绑。
+            int result = api.BindTargets(pointers, geometry.Width, geometry.Height, targetGeneration);
+            if (result == 2 && ++bindRetries <= 3) return false;
+            Check(result, "bind realtime targets");
+            bindPending = false; bindRetries = 0;
+            return true;
         }
         private void Publish(NativeLiveTextureFrame frame) {
             if (frame.Slot >= 3 || frame.TargetGeneration != targetGeneration)
@@ -266,14 +322,14 @@ namespace HumanVision.Input
                 frame.RowOrigin == 1 ? FrameRowOrigin.NativeTopLeft : FrameRowOrigin.UnityBottomLeft,
                 frame.ColorSpace == 1 ? FrameColorSpace.Srgb : FrameColorSpace.Unknown, FrameTimestampKind.LocalDecode, slot.Token,
                 frame.DecodedTimestampUs, FrameClockDomain.SourceLocalMonotonic, frame.ClockId);
-            latest = (int)frame.Slot; after = frame.Sequence;
+            latest = (int)frame.Slot; after = frame.Sequence; publicationUs = NowUs;
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             Trace(10, slot);
 #endif
         }
         private bool CanRetire(int index)
         {
-            return slots[index].Sequence != 0 && (retiringTargets || closing || index != latest && index != protectedSlot);
+            return slots[index].Sequence != 0 && (retiringTargets || closing || index != latest && index != protectedSlot && index != candidate);
         }
 
         private bool NeedsSamplingSubmission(int index)
@@ -294,7 +350,7 @@ namespace HumanVision.Input
 
         internal void SubmitSamplingFences()
         {
-            if (released || samplingPending || samplingFence == null) return;
+            if (released || samplingPending || samplingFailed || samplingFence == null) return;
             bool needed = false;
             for (int i = 0; i < slots.Length; i++)
             {
@@ -302,7 +358,15 @@ namespace HumanVision.Input
                 slots[i].Submitted = submit ? new SamplingTicket(slots[i]) : default;
                 needed |= submit;
             }
-            if (needed) samplingPending = samplingFence.TrySubmit();
+            if (needed) {
+                try {
+                    samplingPending = samplingFence.TrySubmit();
+                    if (samplingPending) samplingSince = InputMonotonicClock.NowUs;
+                } catch (Exception exception) {
+                    // 投递状态未知，保留 fd 与纹理，不能当作已完成而复用。
+                    samplingFailed = failed = true; error = exception.Message; BeginClose();
+                }
+            }
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             if (samplingPending)
                 foreach (var slot in slots)
@@ -313,8 +377,19 @@ namespace HumanVision.Input
         private void PollSamplingFence()
         {
             if (!samplingPending) return;
-            var result = samplingFence.Poll();
-            if (result == LiveSamplingResult.Pending) return;
+            LiveSamplingResult result;
+            try { result = samplingFence.Poll(); }
+            catch (Exception exception) {
+                samplingFailed = failed = true; error = exception.Message; samplingPending = false;
+                BeginClose(); return;
+            }
+            if (result == LiveSamplingResult.Pending) {
+                if (InputMonotonicClock.NowUs - samplingSince >= 5000000 && !failed) {
+                    failed = true; error = "Live sampling has no completion proof after 5s. Targets retained.";
+                    BeginClose();
+                }
+                return;
+            }
             samplingPending = false;
             if (result != LiveSamplingResult.Complete) return;
             foreach (var slot in slots)
@@ -331,7 +406,7 @@ namespace HumanVision.Input
         {
             // Both commands reserve the existing single native render callback.
             // Let the frame-tail callback take it when a sample needs proof.
-            if (submitsOnRender && !samplingPending)
+            if (submitsOnRender && !samplingPending && !samplingFailed)
                 for (int i = 0; i < slots.Length; i++)
                     if (NeedsSamplingSubmission(i)) return;
             api.PumpRenderEvent();
@@ -346,7 +421,9 @@ namespace HumanVision.Input
                 var slot = slots[i];
                 // Native Poll leased the slot only after observing the producer fence.
                 if ((slot.Borrow != 0 && !slot.SamplingComplete) || retirement.HasPendingCopies(slot.Texture)) continue;
-                Check(api.ReleaseSlot((uint)i, slot.TargetGeneration, slot.Sequence), "release realtime target");
+                int result = api.ReleaseSlot((uint)i, slot.TargetGeneration, slot.Sequence);
+                if (result == 2) continue; // Busy 仍属于当前读者，下一帧重试。
+                Check(result, "release realtime target");
                 slot.Sequence = 0;
             }
         }
@@ -367,17 +444,17 @@ namespace HumanVision.Input
         }
         internal bool TryGetMatchedFrame(long frameId, ulong id, ulong generation, out HumanVisionTextureFrame frame) {
             frame = default;
-            if (stopping || failed || retiringTargets || api.State != InputSourceState.Streaming || id != sourceId) return false;
+            if (stopping || failed || retiringTargets || !geometryReady || Stale || api.State != InputSourceState.Streaming || id != sourceId || generation != geometry.Generation) return false;
             for (int i = 0; i < 3; i++) if (slots[i].Sequence != 0 && slots[i].Frame.FrameId == frameId && slots[i].Frame.Generation == generation) { Borrow(slots[i]); frame = slots[i].Frame; return true; }
             return false;
         }
         internal bool ProtectMatchedFrame(in HumanVisionTextureFrame frame) {
-            if (stopping || failed || retiringTargets) return false;
+            if (stopping || failed || retiringTargets || !geometryReady || Stale || api.State != InputSourceState.Streaming) return false;
             for (int i = 0; i < 3; i++) if (slots[i].Sequence != 0 && frame.SourceId == sourceId &&
                 slots[i].Frame.FrameId == frame.FrameId && slots[i].Frame.Generation == frame.Generation &&
                 slots[i].Frame.ResourceToken == frame.ResourceToken && slots[i].Frame.Texture == frame.Texture) {
                 Borrow(slots[i]);
-                protectedSlot = i; return true;
+                candidate = -1; protectedSlot = i; return true;
             }
             return false;
         }
@@ -392,25 +469,38 @@ namespace HumanVision.Input
         }
         internal bool TryAcquireSourceCopyLease(in HumanVisionTextureFrame frame, out SourceCopyLease lease) {
             lease = default;
-            if (stopping || failed || retiringTargets || frame.SourceId != sourceId) return false;
+            if (stopping || failed || retiringTargets || !geometryReady || Stale || frame.SourceId != sourceId ||
+                frame.Generation != geometry.Generation || api.State != InputSourceState.Streaming) return false;
             for (int i = 0; i < 3; i++) if (slots[i].Sequence != 0 && slots[i].Frame.ResourceToken == frame.ResourceToken && slots[i].Frame.FrameId == frame.FrameId)
                 return retirement.TryAcquire(in frame, out lease);
             return false;
         }
         private void BeginTargetRetirement() {
             if (retiringTargets) return;
-            retiringTargets = true; latest = protectedSlot = -1;
+            bindPending = false; retiringTargets = true; latest = protectedSlot = candidate = -1;
             if (geometry.Generation != 0) retirement.RetireGeneration(geometry.Generation);
-            Check(api.RetireTargets(), "retire realtime targets");
+            Check(api.RetireTargets(), "retire realtime targets"); retireSent = true;
         }
         internal void Close() { stopping = true; BeginClose(); }
         private void BeginClose() {
             if (closing || released) return;
-            closing = true; BeginTargetRetirement(); Check(api.Close(), "close realtime consumer");
-            InputRetirementPump.Watch(registration);
+            closing = true;
+            try { SendClose(); }
+            catch (Exception exception) { error = exception.Message; }
+            finally { InputRetirementPump.Watch(registration); }
+        }
+        private void SendClose() {
+            if (!retiringTargets) BeginTargetRetirement();
+            else if (!retireSent) { Check(api.RetireTargets(), "retry target retirement"); retireSent = true; }
+            if (!closeSent) { Check(api.Close(), "close realtime consumer"); closeSent = true; }
         }
         private void Progress() {
             if (!closing || released) return;
+            try { ProgressClose(); }
+            catch (Exception exception) { error = exception.Message; }
+        }
+        private void ProgressClose() {
+            if (!closeSent) SendClose();
             ReleaseUnusedSlots();
             if (api.TargetsRetired && retirement.PendingResourceCount == 0) {
                 DestroyRetiredTextures();
