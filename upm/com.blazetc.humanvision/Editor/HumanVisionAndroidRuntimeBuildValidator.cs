@@ -71,8 +71,11 @@ namespace HumanVision.Editor
             if (descriptor.Id == "android-dual-vulkan-npu") {
                 if (!environment.HasNeuralRuntimeAudit) issues.Add(Error("HasNeuralRuntimeAudit", "The dual build requires hash-audited ARM64 native and neural runtime libraries."));
                 if (!environment.HasNeuralModelPackAssets) issues.Add(Error("HasNeuralModelPackAssets", "The dual build requires the admitted Low 512×288 neural ModelPack."));
-                if (!environment.HasCpuRuntimeAudit) issues.Add(Error("HasCpuRuntimeAudit", "The dual build requires hash-audited ARM64 native and ONNX CPU runtime libraries."));
-                if (!environment.HasCpuModelPackAssets) issues.Add(Error("HasCpuModelPackAssets", "The dual build requires both admitted Android CPU capacity ModelPacks."));
+            }
+            if (descriptor.Id == HumanVisionAndroidAccelerationSelection.DualMode ||
+                descriptor.Id == HumanVisionAndroidAccelerationSelection.MobileMode) {
+                if (!environment.HasCpuRuntimeAudit) issues.Add(Error("HasCpuRuntimeAudit", "CPU mode requires hash-audited ARM64 native and ONNX CPU runtime libraries."));
+                if (!environment.HasCpuModelPackAssets) issues.Add(Error("HasCpuModelPackAssets", "CPU mode requires both admitted Android CPU capacity ModelPacks."));
             }
             if (!descriptor.RequiresNcnn)
                 return issues;

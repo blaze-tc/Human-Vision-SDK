@@ -44,6 +44,10 @@ namespace HumanVision.Editor
                     requiresVulkan: true, requiresGpuBridge: true, requiresNcnn: true,
                     new[] { "body_pose", "multi_person", "gpu_input", "tensor_inference", "vulkan", "rknn" }),
                 new HumanVisionAndroidRuntimeModeDescriptor(
+                    HumanVisionAndroidAccelerationSelection.MobileMode, "NCNN Vulkan / CPU (Mobile)", "android-ncnn-vulkan",
+                    requiresVulkan: true, requiresGpuBridge: true, requiresNcnn: true,
+                    new[] { "body_pose", "multi_person", "gpu_input", "tensor_inference", "vulkan" }),
+                new HumanVisionAndroidRuntimeModeDescriptor(
                     "android-ncnn-vulkan",
                     "NCNN Vulkan",
                     "android-ncnn-vulkan",

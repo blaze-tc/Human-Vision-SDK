@@ -13,6 +13,24 @@ namespace HumanVision.Tests
     {
         private static readonly string[] Profiles = { "android-ncnn-vulkan-quality-low", "android-ncnn-vulkan", "android-ncnn-vulkan-quality-high", "android-rknn-npu-quality-low", "android-cpu-nohands" };
         [Test]
+        public void MobileBuildRequiresCpuAndGraphicsButRejectsNeuralAndPartialMetadata()
+        {
+            const string mode = "android-vulkan-cpu";
+            var model = HumanVisionAndroidRuntimeModeRegistry.Resolve(mode);
+            var mobile = Profiles.Where(p => !p.StartsWith("android-rknn-", StringComparison.Ordinal)).ToArray();
+            Assert.IsTrue(model.RequiresNcnn && model.RequiresGpuBridge && model.RequiresVulkan);
+            Assert.AreEqual(Profiles[1], model.ProfileId);
+            foreach (var p in mobile)
+                Assert.AreEqual(p, HumanVisionAndroidRuntimeSelection.ResolveConfiguredProfile(p, Profiles[1], mode, mobile));
+            Assert.Throws<InvalidOperationException>(() => HumanVisionAndroidRuntimeSelection.ResolveConfiguredProfile(Profiles[3], Profiles[1], mode, mobile));
+            foreach (var invalid in new[] { Profiles, mobile.Take(3).ToArray(), new string[0], null })
+                Assert.Throws<InvalidOperationException>(() => HumanVisionAndroidRuntimeSelection.ResolveConfiguredProfile("auto", Profiles[1], mode, invalid));
+            var issues = HumanVisionAndroidRuntimeBuildValidator.Validate(model, new AndroidBuildEnvironment());
+            Assert.IsTrue(issues.Any(i => i.Code == "HasCpuRuntimeAudit"));
+            Assert.IsFalse(issues.Any(i => i.Code == "HasNeuralRuntimeAudit"));
+        }
+
+        [Test]
         public void DualBuildDefaultsToGraphicsAndAdmitsItsNeuralProfile()
         {
             Assert.AreEqual("android-ncnn-vulkan", HumanVisionAndroidRuntimeSelection.ResolveConfiguredProfile("auto", "android-ncnn-vulkan", "android-dual-vulkan-npu", Profiles));

@@ -31,6 +31,8 @@ namespace HumanVision.Editor
         {
             var graphicsApis = PlayerSettings.GetGraphicsAPIs(BuildTarget.Android);
             ValidateQualityProfiles(Path.Combine(Application.streamingAssetsPath, "HumanVision", "Runtime"), descriptor);
+            bool cpu = descriptor.Id == HumanVisionAndroidAccelerationSelection.MobileMode ||
+                descriptor.Id == HumanVisionAndroidAccelerationSelection.DualMode;
             bool validatedPack = descriptor.RequiresNcnn && ValidateNcnnModelPack(
                 Path.Combine(Application.streamingAssetsPath, "HumanVision", "Runtime"), descriptor.ProfileId);
             return new AndroidBuildEnvironment
@@ -59,8 +61,8 @@ namespace HumanVision.Editor
                 HasNcnnModelPackAssets = validatedPack,
                 HasNeuralRuntimeAudit = descriptor.Id != "android-dual-vulkan-npu" || HasAuditedNeuralRuntime(),
                 HasNeuralModelPackAssets = descriptor.Id != "android-dual-vulkan-npu" || ValidateNeuralModelPack(Path.Combine(Application.streamingAssetsPath, "HumanVision", "Runtime")),
-                HasCpuRuntimeAudit = descriptor.Id != "android-dual-vulkan-npu" || HasAuditedCpuRuntime(),
-                HasCpuModelPackAssets = descriptor.Id != "android-dual-vulkan-npu" || ValidateCpuModelPack(Path.Combine(Application.streamingAssetsPath, "HumanVision", "Runtime")),
+                HasCpuRuntimeAudit = !cpu || HasAuditedCpuRuntime(),
+                HasCpuModelPackAssets = !cpu || ValidateCpuModelPack(Path.Combine(Application.streamingAssetsPath, "HumanVision", "Runtime")),
                 // This DTO flag means a verified schema-2 manifest/hash index, not a SHA256SUMS filename.
                 HasNcnnModelPackSha256Index = validatedPack
             };
@@ -80,14 +82,16 @@ namespace HumanVision.Editor
             try
             {
                 var catalog = global::HumanVision.HumanVisionModelInputQualities.Load(runtimeRoot);
-                bool dual = descriptor.Id == "android-dual-vulkan-npu";
-                var profiles = catalog.ProfilesForMode(dual ? descriptor.ProfileId : descriptor.Id);
+                bool dual = descriptor.Id == HumanVisionAndroidAccelerationSelection.DualMode;
+                bool cpu = dual || descriptor.Id == HumanVisionAndroidAccelerationSelection.MobileMode;
+                var profiles = catalog.ProfilesForMode(cpu ? descriptor.ProfileId : descriptor.Id);
                 foreach (string profile in profiles) ValidateNcnnModelPack(runtimeRoot, profile);
-                if (dual) {
-                    if (profiles.Length < 3) throw new InvalidDataException("The dual build requires all three validated base graphics qualities.");
+                if (cpu) {
+                    if (profiles.Length < 3) throw new InvalidDataException("All three validated base graphics qualities are required.");
                     ValidateCpuModelPack(runtimeRoot);
-                    profiles = profiles.Concat(HumanVisionNeuralModelContract.LoadInstalled(runtimeRoot).Select(model => model.ProfileId))
-                        .Concat(new[] { HumanVisionAndroidAccelerationSelection.CpuProfile }).ToArray();
+                    if (dual)
+                        profiles = profiles.Concat(HumanVisionNeuralModelContract.LoadInstalled(runtimeRoot).Select(model => model.ProfileId)).ToArray();
+                    profiles = profiles.Concat(new[] { HumanVisionAndroidAccelerationSelection.CpuProfile }).ToArray();
                     if (HumanVisionAndroidCpuModelContract.HasInstalledUltraLow(runtimeRoot))
                         profiles = profiles.Concat(new[] { HumanVisionAndroidAccelerationSelection.CpuUltraLowProfile }).ToArray();
                 }

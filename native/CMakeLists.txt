@@ -143,6 +143,9 @@ target_include_directories(humanvision
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>)
 target_link_libraries(humanvision PRIVATE HumanVision::Internal)
+if(ANDROID)
+    target_link_options(humanvision PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
+endif()
 
 set_target_properties(humanvision PROPERTIES
     CXX_EXTENSIONS OFF

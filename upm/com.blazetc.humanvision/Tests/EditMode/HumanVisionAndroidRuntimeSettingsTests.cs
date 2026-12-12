@@ -11,7 +11,7 @@ namespace HumanVision.Tests
         public void RegistryExposesOnlyApprovedModes()
         {
             CollectionAssert.AreEqual(
-                new[] { "android-dual-vulkan-npu", "android-ncnn-vulkan", "android-ort-xnnpack", "android-ort-cpu" },
+                new[] { "android-dual-vulkan-npu", "android-vulkan-cpu", "android-ncnn-vulkan", "android-ort-xnnpack", "android-ort-cpu" },
                 HumanVisionAndroidRuntimeModeRegistry.All.Select(x => x.Id).ToArray());
             foreach (var id in new[] { "android-ncnn-vulkan", "android-ort-xnnpack", "android-ort-cpu" })
                 Assert.AreEqual(id, HumanVisionAndroidRuntimeModeRegistry.Resolve(id).ProfileId);

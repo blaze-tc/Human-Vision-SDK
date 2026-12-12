@@ -6,6 +6,7 @@ namespace HumanVision
     // Configuration-time admission. No GPU name heuristics and no silent fallback.
     internal static class HumanVisionAndroidAccelerationSelection
     {
+        internal const string MobileMode = "android-vulkan-cpu";
         internal const string DualMode = "android-dual-vulkan-npu";
         internal const string NeuralProfile = "android-rknn-npu-quality-low";
         internal const string NeuralMediumProfile = "android-rknn-npu-quality-medium";
