@@ -1,3 +1,34 @@
+## 2026-12-12 阶段 2 · 骨骼结果一致性与分区替换
+
+本轮按整屏顿挫分析中的新顺序执行。以 `5352124` 为基线，复核 T11，`8eb0e02` 修复 T12、T13，`6f4f566` 单独修复 T14。仅在 `codex/rk3588-sdk-p2` 做本地验证。保留已发布的模型、分辨率、C ABI 前缀、Unity 公开接口和仓库内预编译插件。使用新路径需要配套构建原生库。
+
+- 先验证帧、来源、时钟和统计发布，再更新跟踪、对外序号和日志。42、43、重复 43、44 对外进度为 1、2、2、3。允许来源帧 0。外部时间戳保留在原始结果中，无法换算本地年龄时明确标为不可用。
+- 控制表按可用长度追加可选函数。一次读取同一观测的原始结果、采样、身份和运行统计。旧插件分次读取时核对版本。Unity 使用备用数组完成转换和检查，拒收不覆盖已接受的查询数据。临时繁忙或无数据时不在当前帧自旋。SDK 可在下一帧补收末次结果，同一身体的手部更新不重复触发动作。
+- 已有分区胜者无法与旧人关联时，优先替换同区未匹配的非裁剪轨迹，并重置历史。无人时保留原有短时关联规则。未改变无分区、GPU 裁剪 ID 和 800 ms 过期策略。四人边界回放中，旧版满员时在 34–800 ms 仅返回 3 个 Raw，容量为 8 时曾出现 5 个 Sample。新版从 34 ms 起各为 4，其他三区 ID 保持不变。
+
+在本机阶段目录复核。以下脚本依赖该目录中保留的工具、基线 DLL、用例和隔离 Unity 工程。RTSP 使用已启动的本地服务。Unity 用例逐条运行。
+
+```powershell
+Set-Location -LiteralPath 'E:/Project/Human Vision SDK/.codex/rk3588-stage2/recipes'
+pwsh -NoProfile -File ./fixtures.ps1
+pwsh -NoProfile -File ./windows.ps1
+pwsh -NoProfile -File ./android.ps1
+pwsh -NoProfile -File ./managed.ps1
+pwsh -NoProfile -File ./loopback.ps1
+pwsh -NoProfile -File ./edit-legacy.ps1
+pwsh -NoProfile -File ./edit-paired.ps1
+pwsh -NoProfile -File ./play.ps1
+pwsh -NoProfile -File ./region.ps1
+pwsh -NoProfile -File ./replay.ps1
+pwsh -NoProfile -File ./lane.ps1
+```
+
+Windows Release 全量清构建后 CTest 583/583。Android arm64 API 26 开启 RKNN，诊断 ON、OFF 均编译通过。Unity 2021.3.45f1 EditMode 对基线和候选原生库各 120/120，按已载入模块的 SHA-256 和配对调用次数区分。PlayMode 10/10。离线读取对照 1/1，Python 24/24。托管编译、旧 Input 兼容、公开接口、架构、目录和五对镜像检查通过。Demo 编译保留 114 条 CS0649 警告。
+
+`Exercise-11-2.mp4` 为 H.264 3840×2160、25 fps。Windows CPU 原生环回约 15 秒，输入 375，发布 241，输入及运行错误均为 0。独立的 Unity 压力测试中，新版 3,166 次 Manager 更新各有一次配对读取，148 次序号变化对应 148 次事件。冻结 Manager 并注入一次繁忙后，下一帧只补发一次。七段 640×360 离线回放共 700 帧，新旧各有 1,769 次分区入选，Raw 与按游戏读取条件离线检查通过数均为 1,769。两版各一次 ID 变化，均发生在连续 55 帧该区没有入选者后。
+
+这些数字区分输入、发布和游戏可读取条件。未运行客户游戏，未人工标注人物身份，未测 RK3588 上的实际消费和整屏帧时间。旧版首轮压力测试触发过重复查询，后续旧版通过仅说明兼容性。下一阶段按 T51、T53、T55、T56 检查 CPU 临界区和复制成本。
+
 ## 2026-12-12 阶段 1 · Unity 帧循环中的统计与尺寸查询
 
 以 `8535740` 为起点的独立候选，沿用 T11 切区修复。按更新后的顺序实施 T41 和 T42。没有发布，没有变更模型、图像规格、V1 ABI 或公开 API。
