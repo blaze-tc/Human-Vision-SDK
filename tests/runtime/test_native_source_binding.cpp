@@ -169,6 +169,7 @@ struct SlowCapture {
     NativeSourceBinding source;
     std::atomic<uint64_t> requests{0},copies{0},generation{2};
     const bool slow_copy;
+    bool revoke_first_copy=false;
     std::chrono::steady_clock::time_point requested;
     uint64_t requested_generation=2;
     explicit SlowCapture(bool copy) :slow_copy(copy) {
@@ -207,6 +208,11 @@ struct SlowCapture {
         info->sequence=100+request;info->generation=self.requested_generation;info->decoded_timestamp_us=static_cast<int64_t>(info->sequence*33333);
         info->clock_id=42;info->clock_domain=HV_INPUT_CLOCK_NATIVE_MONOTONIC;info->row_origin=HV_INPUT_ROW_TOP_LEFT;
         if(!pixels||capacity<16)return HV_INPUT_BUFFER_TOO_SMALL;
+        if(self.revoke_first_copy&&request==1) {
+            // The metadata probe succeeded, but a reconnect revoked the request before copy.
+            self.generation=3;self.Mailbox().AdmitSourceGeneration(77,3,3);
+            return HV_INPUT_INVALID;
+        }
         if(self.slow_copy&&request==1)std::this_thread::sleep_for(std::chrono::milliseconds(25));
         std::memset(pixels,int(request),16);++self.copies;return HV_INPUT_OK;
     }
@@ -381,6 +387,14 @@ TEST(NativeSourceBinding, PreviewRecoversAfterOneSlowReadyCaptureAndStopCannotRe
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));EXPECT_EQ(capture.requests.load(),requests);
     std::array<uint8_t,16> pixels{};HV_RuntimePreviewV1 info{sizeof(info),1};
     EXPECT_EQ(capture.source.CopyPreview(0,pixels.data(),pixels.size(),&info),HV_CONTROL_NO_DATA);
+}
+TEST(NativeSourceBinding, RevokedCaptureAfterSizeProbeDoesNotDisableFurtherPreviews) {
+    SlowCapture capture(true);capture.revoke_first_copy=true;capture.Start();
+    ASSERT_TRUE(capture.WaitForCopies(1));
+    std::array<uint8_t,16> pixels{};HV_RuntimePreviewV1 info{sizeof(info),1};
+    ASSERT_EQ(capture.source.CopyPreview(0,pixels.data(),static_cast<uint32_t>(pixels.size()),&info),HV_CONTROL_OK);
+    EXPECT_EQ(info.generation,3u);EXPECT_GE(info.frame_id,102u);
+    EXPECT_EQ(pixels.front(),uint8_t(info.frame_id-100));
 }
 TEST(NativeSourceBinding, RecoveryPublishesOnlyTheCurrentSourceGeneration) {
     SlowCapture capture(true);capture.Start();ASSERT_TRUE(capture.WaitForCopies(1));

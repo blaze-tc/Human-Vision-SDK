@@ -360,8 +360,12 @@ int NativeVulkanImageService::CopyCapture(uint64_t id, void *dst, uint32_t cap,
   std::memcpy(dst, pixels, info.rgba_bytes);
   lock.lock();
   s.capture_copying = false;
+  // Reconnect, drain or close can revoke this request during a full-size copy.
+  // A completed memcpy alone does not authorize publishing these pixels.
+  const bool current = s.capture.Ready(id) && CanPublishNativeGeneration(
+      info.generation, s.generation, s.closing, s.draining, s.source.stop);
   s.capture.Consume(id);
-  return HV_INPUT_OK;
+  return current ? HV_INPUT_OK : HV_INPUT_INVALID;
 }
 int NativeVulkanImageService::Release(uint32_t i, uint64_t gen, uint64_t seq) {
   auto &s = *state_;

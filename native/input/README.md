@@ -115,7 +115,9 @@ both succeed before publication.
   with a null destination returns the required bytes and exact frame metadata
   once ready. A successful copy consumes the capture. Repeated requests are
   bounded to one outstanding capture. During the caller's full-resolution
-  memcpy, analysis can keep advancing.
+  memcpy, analysis can keep advancing. Reconnect, drain or close may revoke
+  the request after the size query or during that copy. On `HV_INPUT_INVALID`
+  discard the destination and request a new capture once streaming resumes.
 - `HV_Input_Close` stops admission and wakes waiters. Outstanding completed
   frames can still be released. `HV_Input_Release` returns BUSY until the
   decoder, producer and all leases retire. A failed post-submit fence with

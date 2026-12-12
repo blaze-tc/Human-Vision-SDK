@@ -514,7 +514,14 @@ void NativeSourceBinding::PreviewLoopCore(uint64_t epoch) {
                         preview_.FinishCopy(ticket,metadata,true,copy_us,(config_.flags&HV_NATIVE_SOURCE_LIVE_PREVIEW)!=0);
                         preview_.RecordReadyDuration(static_cast<uint64_t>(std::max<int64_t>(0,Now()-requested_us)));
                         ticket={};native_request=0;next_live_us=Now()+200000;
-                    }else if(copied!=HV_INPUT_NO_FRAME&&copied!=HV_INPUT_BUSY){retire_cpu_reservation();native_request=0;FailPreview("native capture copy failed");}
+                    }else if(copied!=HV_INPUT_NO_FRAME&&copied!=HV_INPUT_BUSY) {
+                        retire_cpu_reservation();native_request=0;
+                        // A reconnect may revoke the probed request before or during copy.
+                        // Cancel only that snapshot, just as for an invalid size probe.
+                        if(copied==HV_INPUT_INVALID) {
+                            if(capture_snapshot)preview_.CancelSnapshot(capture_snapshot);
+                        }else FailPreview("native capture copy failed");
+                    }
                 }
             }else if(probe!=HV_INPUT_NO_FRAME&&probe!=HV_INPUT_BUSY){retire_cpu_reservation();native_request=0;
                 if(probe==HV_INPUT_INVALID){if(capture_snapshot)preview_.CancelSnapshot(capture_snapshot);}
