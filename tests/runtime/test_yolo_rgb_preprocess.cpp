@@ -8,6 +8,31 @@ using humanvision::runtime::yolo::TryFastRgbPreprocess;
 void BeginNativeAllocationProbe() noexcept;
 std::size_t EndNativeAllocationProbe() noexcept;
 
+TEST(YoloRgbPreprocess, PaddedIdentityRequiresExactModelAndValidLayout) {
+    using humanvision::runtime::yolo::TryPaddedRgb;
+    for(int width:{640,960}){
+        int height=width*3/5, rows=width*9/16, top=(height-rows)/2;
+        std::vector<uint8_t> pixels(width*rows*4,71), result(width*height*3,99);
+        HV_VideoFrame f{sizeof(f),width,rows,width*4,HV_PIXEL_RGBA32,1,1,pixels.data(),int(pixels.size())};
+        EXPECT_FALSE(TryPaddedRgb(f,result.data(),width,height,1,top));
+        EXPECT_FALSE(TryPaddedRgb(f,result.data(),width,height,0,top-1));
+        auto invalid=f;--invalid.stride_bytes;
+        EXPECT_FALSE(TryPaddedRgb(invalid,result.data(),width,height,0,top));
+        invalid=f;--invalid.data_bytes;
+        EXPECT_FALSE(TryPaddedRgb(invalid,result.data(),width,height,0,top));
+        invalid=f;--invalid.width;
+        EXPECT_FALSE(TryPaddedRgb(invalid,result.data(),width,height,0,top));
+        invalid=f;invalid.pixel_format=static_cast<HV_PixelFormat>(999);
+        EXPECT_FALSE(TryPaddedRgb(invalid,result.data(),width,height,0,top));
+        EXPECT_TRUE(std::all_of(result.begin(),result.end(),[](uint8_t b){return b==99;}));
+        BeginNativeAllocationProbe();
+        const bool accepted=TryPaddedRgb(f,result.data(),width,height,0,top);
+        const auto allocations=EndNativeAllocationProbe();
+        ASSERT_TRUE(accepted);EXPECT_EQ(allocations,0u);
+        EXPECT_EQ(result[0],114);EXPECT_EQ(result[top*width*3],71);EXPECT_EQ(result.back(),114);
+    }
+}
+
 TEST(YoloRgbPreprocess, AllBytesMatchIdentityAndTwoByTwoOracleForFourFormats) {
     for (auto format : {HV_PIXEL_RGB24, HV_PIXEL_BGR24, HV_PIXEL_RGBA32, HV_PIXEL_BGRA32}) {
         const int channels = format == HV_PIXEL_RGB24 || format == HV_PIXEL_BGR24 ? 3 : 4;

@@ -12,8 +12,8 @@ namespace rgb_detail {
 // These qualified geometries have exact integer solutions to the existing OpenCV
 // INTER_LINEAR uint8 contract. General ratios retain the reviewed interpolator.
 template<int channels, bool bgr>
-static inline void CopyOrHalf(const HV_VideoFrame& frame, uint8_t* output, bool half) noexcept {
-    constexpr int width = 512, height = 288;
+static inline void CopyOrHalf(const HV_VideoFrame& frame, uint8_t* output, bool half,
+                              int width=512,int height=288) noexcept {
     const auto* source = static_cast<const uint8_t*>(frame.data);
     for (int y = 0; y < height; ++y) {
         const auto* top = source + size_t(y * (half ? 2 : 1)) * frame.stride_bytes;
@@ -120,6 +120,32 @@ static inline void CopyFiveToTwo(const HV_VideoFrame& frame, uint8_t* output) no
     }
 }
 } // namespace rgb_detail
+
+// A validated 1:1 16:9 input needs only channel packing and vertical pads.
+// Preserve stride, never read alpha as colour, and leave all resize ratios
+// outside this exact contract to the fixed-point interpolator.
+inline bool TryPaddedRgb(const HV_VideoFrame& frame,uint8_t* output,int width,int height,
+                         int left,int top) noexcept {
+    if (!((width==640 && height==384) || (width==960 && height==576)) ||
+        frame.width!=width || frame.height!=width*9/16 || left!=0 ||
+        top!=(height-frame.height)/2 || !frame.data || !output) return false;
+    const bool rgba=frame.pixel_format==HV_PIXEL_RGBA32 || frame.pixel_format==HV_PIXEL_BGRA32;
+    const int row=width*(rgba?4:3);
+    if (frame.stride_bytes<row || int64_t(frame.stride_bytes)*(frame.height-1)+row>frame.data_bytes)
+        return false;
+    const size_t pad=size_t(top)*width*3;
+    auto* target=output+pad;
+    switch(frame.pixel_format) {
+        case HV_PIXEL_RGB24: rgb_detail::CopyOrHalf<3,false>(frame,target,false,width,frame.height);break;
+        case HV_PIXEL_BGR24: rgb_detail::CopyOrHalf<3,true>(frame,target,false,width,frame.height);break;
+        case HV_PIXEL_RGBA32: rgb_detail::CopyOrHalf<4,false>(frame,target,false,width,frame.height);break;
+        case HV_PIXEL_BGRA32: rgb_detail::CopyOrHalf<4,true>(frame,target,false,width,frame.height);break;
+        default: return false;
+    }
+    std::memset(output,114,pad);
+    std::memset(target+size_t(width)*frame.height*3,114,pad);
+    return true;
+}
 
 // Output storage is caller-owned, exactly 512*288*3 bytes. False leaves it
 // untouched so the caller can use the general path. No allocation or GPU wait.

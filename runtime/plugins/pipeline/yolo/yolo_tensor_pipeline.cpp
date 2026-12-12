@@ -306,6 +306,7 @@ struct Instance {
         }
     }
     void PreprocessLetterbox(const HV_VideoFrame& frame,int channels,bool rgb,const yolo::Geometry& geometry) noexcept {
+        if(!cpu&&yolo::TryPaddedRgb(frame,pixels.data(),width,height,geometry.left,geometry.top))return;
         if(int64_t(frame.width)*height==int64_t(frame.height)*width){Preprocess(frame,channels,rgb);return;}
         const bool width_limited=int64_t(frame.width)*height>=int64_t(frame.height)*width;
         const double scale=width_limited?double(width)/frame.width:double(height)/frame.height;

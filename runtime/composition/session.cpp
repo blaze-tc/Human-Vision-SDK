@@ -448,7 +448,7 @@ void RuntimeSession::DrainCompletions(){
  }
 }
 void RuntimeSession::Run(){
- FrameBuffer frame,masked;FrameEnvelope envelope;
+ FrameBuffer frame;FrameEnvelope envelope;RegionMaskPlan mask;
  uint64_t observed=0;
  for(;;){
   {
@@ -467,14 +467,12 @@ void RuntimeSession::Run(){
     if(envelope.region_revision!=revision_){HV0_EVENT("input_stale",hvstage0::Identity(envelope));continue;}
     regions=regions_;count=region_count_;
    }
-   HV_VideoFrame source{sizeof(source),frame.width,frame.height,frame.stride_bytes,frame.pixel_format,frame.frame_id,frame.timestamp_us,frame.bytes.data(),int32_t(frame.bytes.size())};
    std::string error;
    // Admission is measured separately from the earlier input slot overwrite.
    {HV0_SCOPE(maskTime,"mask",hvstage0::Identity(envelope));
-   if(count&&!MaskRegions(source,regions.data(),count,masked,error)){HV0_EVENT("mask_failed",hvstage0::Identity(envelope));std::lock_guard<std::mutex> lock(mutex_);error_=error;++runtime_errors_;continue;}
+   if(count&&!mask.Apply(frame,regions.data(),count,envelope.region_revision,error)){HV0_EVENT("mask_failed",hvstage0::Identity(envelope));std::lock_guard<std::mutex> lock(mutex_);error_=error;++runtime_errors_;continue;}
    }
-   auto& prepared=count?masked:frame;
-   source=prepared.View();
+   const auto source=frame.View();
    HV0_LOCK(lock,mutex_,"lock.session_admit");
    if(closing_||envelope.region_revision!=revision_||envelope.source_id!=active_envelope_.source_id||
       envelope.generation!=active_envelope_.generation||envelope.config_epoch!=active_envelope_.config_epoch){
@@ -485,7 +483,7 @@ void RuntimeSession::Run(){
     HV0_EVENT("admit",hvstage0::Identity(envelope));
     // Hands may still need the original pixels. Only transfer an exclusive frame.
     const bool submitted=profile_->hands_enabled?body_.Submit(source,envelope,nullptr,0,error):
-                                                body_.SubmitOwned(prepared,envelope,error);
+                                                body_.SubmitOwned(frame,envelope,error);
     if(!submitted){
      HV0_EVENT("submit_failed",hvstage0::Identity(envelope));error_=error;++runtime_errors_;
     }

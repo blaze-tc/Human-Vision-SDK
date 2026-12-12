@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "plugins/pipeline/yolo/yolo_tensor_pipeline.h"
+#include "services/region_mask.h"
 #include "plugins/pipeline/yolo/yolo_decoder.h"
 #include "plugins/backend/ort/ort_plugin.h"
 #include "common/pipeline_diagnostics.h"
@@ -144,6 +145,45 @@ HV_Result CreateReal(Pipeline& p,RealCpuBackend& real,int capacity=8) {
 }
 
 namespace {
+void MaskAndTensorByteOracle(Pipeline& p,int width,int height) {
+    using namespace humanvision::runtime;
+    RegionMaskPlan plan;
+    const int rows=width*9/16,top=(height-rows)/2;
+    HV_Rect zones[]={{0,.02F,.27F,.95F},{.22F,.1F,.25F,.7F},{.54F,0,.15F,1},{.8F,.2F,.2F,.8F}};
+    for(auto format:{HV_PIXEL_RGBA32,HV_PIXEL_BGRA32,HV_PIXEL_RGB24,HV_PIXEL_BGR24}){
+        const bool rgb=format==HV_PIXEL_RGB24||format==HV_PIXEL_RGBA32;
+        const int bpp=(format==HV_PIXEL_RGB24||format==HV_PIXEL_BGR24)?3:4;
+        const int stride=width*bpp+7;
+        for(int count:{0,4,4,1}){
+            SCOPED_TRACE(::testing::Message()<<width<<" format="<<format<<" count="<<count);
+            std::vector<uint8_t> input(size_t(stride)*rows);
+            for(size_t i=0;i<input.size();++i)input[i]=uint8_t(i*67+i/53);
+            HV_VideoFrame f{sizeof(f),width,rows,stride,format,42,1234567,input.data(),int(input.size())};
+            humanvision::FrameBuffer old,owned{width,rows,stride,format,42,1234567,input};
+            std::string error;
+            ASSERT_TRUE(MaskRegions(f,zones,count,old,error));
+            auto* ptr=owned.bytes.data();
+            ASSERT_TRUE(plan.Apply(owned,zones,count,count,error));
+            EXPECT_EQ(ptr,owned.bytes.data());
+            ASSERT_TRUE(owned.bytes==old.bytes);
+            EXPECT_EQ(owned.frame_id,f.frame_id);EXPECT_EQ(owned.timestamp_us,f.timestamp_us);
+            std::vector<uint8_t> expected(size_t(width)*height*3,114);
+            for(int y=0;y<rows;++y)for(int x=0;x<width;++x)for(int c=0;c<3;++c)
+                expected[(size_t(y+top)*width+x)*3+c]=old.bytes[size_t(y)*stride+x*bpp+(rgb?c:2-c)];
+            ASSERT_EQ(p.Process(owned.bytes,width,rows,format,stride),HV_OK)<<p.message;
+            EXPECT_TRUE(p.recorded.captured==expected);
+        }
+    }
+    // Same revision with a changed image size must rebuild the mask.
+    for(int w:{13,1,33,13}){
+        const int stride=w*4+3;
+        humanvision::FrameBuffer frame{w,7,stride,HV_PIXEL_BGRA32,42,1234567,std::vector<uint8_t>(stride*7,255)},ref;
+        std::string error;ASSERT_TRUE(MaskRegions(frame.View(),zones,4,ref,error));
+        ASSERT_TRUE(plan.Apply(frame,zones,4,9,error));
+        EXPECT_TRUE(ref.bytes==frame.bytes);
+    }
+}
+
 void CheckRknnLetterbox(const std::filesystem::path& evidence,const char* level,const char* size,
     const char* bank,int width,int height) {
     const auto runtime=evidence/"runtime";
@@ -175,6 +215,9 @@ void CheckRknnLetterbox(const std::filesystem::path& evidence,const char* level,
         const auto& body=p.output.bodies[i];
         EXPECT_LT(body.joints[HV_CANONICAL_WRIST_LEFT].y_px,body.joints[HV_CANONICAL_SHOULDER_LEFT].y_px);
     }
+    MaskAndTensorByteOracle(p,width,height);
+    ASSERT_EQ(p.Process(pixels),HV_OK)<<p.message;
+    EXPECT_TRUE(p.recorded.captured==oracle);
     p.recorded.det.resize(3024*65);
     p.recorded.points.resize(3024*51);
     EXPECT_EQ(p.Process(pixels),HV_ERR_INTERNAL);
