@@ -1,3 +1,44 @@
+## 2026-12-12 阶段 4 · 中档和高档的 Unity 预览、故障恢复与退役
+
+按整屏顿挫分析的 T21–T25、T31、T43、T61、T62，从阶段 3 的 `f4a184e` 在本地 `codex/rk3588-sdk-p4` 实施。未改正式包、公开 V1 布局、游戏工程和发布分支。中档保持分析 640×360 / 模型 640×384，高档保持分析 960×540 / 模型 960×576。仅完成源码和非硬件回归，两个 Android 库及托管包须配套构建使用。
+
+- `ad03c52` 将 Live 导入、Unity 纹理访问和队列提交移出共享状态锁。回调独占期间不等驱动，轮询可返回 Busy，延后执行退役请求。保留采样、在途提交、重配与关闭。空闲时省去一次无事可做的普通刷新。解码提示优先取码流尺寸，代次变化撤销旧图。转换工作线程分段检查完成信号，超时及完成情况不明时隔离资源。
+- `6cdc9b2` 对两个 RKNN 档位检查填边前的 16∶9 分析合同和旋转后的可见区。Live 支持的 Android 路径按需初始化 CPU 快照邮箱，不再空闲轮询。有请求才分配的预算为四张 1080p RGBA，约 31.64 MiB 逻辑容量。诊断记录推理线程数、尝试帧、成功帧、连续失败数和返回码。RKNN 输出释放失败时阻止后续调用并提示重建。保持无 CPU 回退。
+- `b75fbd0` 绑定繁忙且几何未变时复用三张 RT，换代或变尺寸走退役。仅在 MatchedColor 下额外保护一个候选，按源和帧身份核对。Live 使用输入超时设置，借用旧图不续时。独立解码进度与识别来源交叉检查。旧版 Windows 通过已确认的 native-cpu-rgba 能力识别缺少独立进度的情况。停止等待超过 5 秒返回 Error，原所有者继续退役，完成后才通知 Stopped。
+
+在本机项目缓存中复测，使用阶段 0 依赖、前序阶段测试工程资源、Unity 2021.3.45f1、MSVC 14.44、Android NDK r23b 和已启动的本地 RTSP 服务。下列命令按顺序运行会覆盖本阶段复测日志。旧版 DLL 兼容测试先跑，随后 edit 和 play 恢复候选 DLL。
+
+```powershell
+Set-Location -LiteralPath 'E:/Project/Human Vision SDK/.codex/rk3588-stage4/recipes'
+pwsh -NoProfile -File ./fixtures.ps1
+pwsh -NoProfile -File ./input.ps1
+pwsh -NoProfile -File ./windows.ps1
+pwsh -NoProfile -File ./clean-android.ps1
+pwsh -NoProfile -File ./live.ps1
+pwsh -NoProfile -File ./legacy-loop.ps1
+Copy-Item -LiteralPath ../rtsp/unity.txt -Destination ../rtsp/legacy.txt -Force
+pwsh -NoProfile -File ./edit.ps1
+pwsh -NoProfile -File ./play.ps1
+pwsh -NoProfile -File ./rtsp.ps1
+pwsh -NoProfile -File ./sizes.ps1
+pwsh -NoProfile -File ./managed.ps1 *> ../checks/run-managed.log
+py -3 -B ./verify.py | Tee-Object -FilePath ../checks/verified.txt
+Set-Location -LiteralPath ../sdk
+py -3 -B tools/maintenance/check_architecture_boundaries.py
+py -3 -B tools/maintenance/generate_component_catalog.py --check
+git diff --check f4a184e
+```
+
+| 项目 | 本轮结果 |
+|---|---|
+| Windows Release 清理后构建 | Runtime 593/593，Input 74/74。初次 Windows 兼容测试返回 NoData，去掉触发本地代码页警告的注释后，同一原生用例和 Unity 重试通过。 |
+| Unity D3D11 隔离工程 | EditMode 174/174，PlayMode 11/11，另测阶段 3 Runtime 兼容 1/1。实际验证了超时报错、延后释放、只触发一次 Stopped 和重新初始化。配对读取 3377 次，结果变化和事件各 223，无重复。 |
+| Android arm64-v8a API 26 | RKNN 开启，阶段 0 跟踪开关各清理构建一次，两种配置下的 Runtime 和 Input 均通过。托管代码含旧 Input 编译、8 个镜像、24 项离线测试、公共契约、架构及目录检查均通过。Demo 独立编译仍有 CS0649 字段警告。 |
+| 锁等待和空回调模拟 | 控制回调最长暂停约 80 ms，比较旧锁作用域与生产代码中的新独占保护。各五次，读取等待中位数 92.60 ms / 0.2 µs。120 次调度中两组均处理 24 次有图和 8 次通知，纯空事件 88 / 0，最终均完成关闭。该数值不能用于推算游戏帧时间。 |
+| 本机 RTSP | Exercise-11-2.mp4 为 H.264 3840×2160、25 FPS。Windows CPU 基准约 15.13 秒输入 375、新结果 282。分别设置 640×360 和 960×540，约 12.1 秒均输入 300，新结果各 225 和 229。对两路各断开一次测试连接，都观测到重连状态和代次 1→2，恢复后新结果继续增长，无输入和运行时错误。 |
+
+风险与未验收项。测试未运行 RK3588，无法判定 GPU 排队、内存带宽、热降频或实际游戏长帧改善。没有实测四人头像或真实物理显存差值。永久 GPU 故障仍可能需要进程重启。RKNN 永久故障由宿主在安全退役后显式按原档位重建，未启用自动重启。保留 Vulkan 完成和采样证明、三槽以及 AccessQueue 刷新。后续候选独立验证。
+
 ## 2026-12-12 阶段 3 · 中档和高档的整帧复制、遮罩与送模
 
 按整屏顿挫分析中的执行顺序从 `6588d7b` 开始。分支 `codex/rk3588-sdk-p3` 仅本地验证，公开 API、C ABI、模型档位、分析分辨率、预览和拍照分辨率不变。仓库内的预编译插件未替换。使用这些改动需要配套构建 SDK 和 Input。
