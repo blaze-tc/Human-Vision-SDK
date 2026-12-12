@@ -10,6 +10,113 @@ namespace HumanVision.Tests
 {
     public sealed class HumanVisionIndependentRuntimeTests
     {
+        [TestCase("no-data")]
+        [TestCase("busy")]
+        [TestCase("copy-error")]
+        [TestCase("stats-error")]
+        [TestCase("stats-no-data")]
+        [TestCase("stats-busy")]
+        [TestCase("identity-busy")]
+        [TestCase("interleave")]
+        [TestCase("hand")]
+        [TestCase("revision")]
+        [Platform("Win")]
+        public void RejectedPollKeepsAcceptedGraphAndRetriesFinalFrame(string mode)
+        {
+            string root = Environment.GetEnvironmentVariable("HV_TEST_RUNTIME_ROOT");
+            if (string.IsNullOrEmpty(root)) Assert.Ignore("Set HV_TEST_RUNTIME_ROOT to run the CPU snapshot fixture.");
+            var pixels = System.IO.File.ReadAllBytes(System.IO.Path.Combine(root, "tests/testdata/d0_1_human_pose.bgr"));
+            var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+            var session = new HumanVisionRuntimeSession(new HumanVisionConfig {
+                RuntimeRoot = root, Profile = "cpu", MaxBodies = 1, ExecutionPolicy = HumanVisionExecutionPolicy.IndependentPreferred
+            });
+            const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            var api = RuntimeControlBindings.Load();
+            var rawCopy = api.Copy;
+            var statsRead = api.GetStatsV3;
+            var journal = api.ReadObservations;
+            var journalField = typeof(RuntimeControlBindings).GetField("ReadObservations", flags);
+            var copyField = typeof(RuntimeControlBindings).GetField("Copy", flags);
+            var statsField = typeof(RuntimeControlBindings).GetField("GetStatsV3", flags);
+            var pairField = typeof(RuntimeControlBindings).GetField("CopyPair", flags);
+            var pair = pairField?.GetValue(api);
+            void Restore() {
+                copyField.SetValue(api, rawCopy); statsField.SetValue(api, statsRead);
+                journalField.SetValue(api, journal);
+                pairField?.SetValue(api, pair);
+            }
+            void Send(long id) {
+                System.Threading.Thread.Sleep(100);
+                Assert.True(session.SubmitFrame(pin.AddrOfPinnedObject(), 218, 346, 654, HumanVisionPixelFormat.Bgr24,
+                    id, RuntimeBindings.HV_RuntimeClockUs(), pixels.Length));
+            }
+            bool injected = false;
+            int Copy(IntPtr h, long time, IntPtr target, uint cap, out uint written, ref RuntimeStatsNative stats) {
+                if (time == 0 || mode == "stats-error") return rawCopy(h, time, target, cap, out written, ref stats);
+                injected = true; written = 0;
+                if (mode == "no-data") return RuntimeControlBindings.NoData;
+                if (mode == "busy") return RuntimeControlBindings.Busy;
+                if (mode == "copy-error") throw new InvalidOperationException("copy-error");
+                if (mode == "interleave") {
+                    Send(44);
+                    for (int i = 0; i < 1000; ++i) {
+                        System.Threading.Thread.Sleep(5);
+                        if (rawCopy(h, 0, target, cap, out written, ref stats) == 0 && stats.Frame == 44) break;
+                    }
+                    Assert.AreEqual(44, stats.Frame);
+                }
+                int result = rawCopy(h, time, target, cap, out written, ref stats);
+                if (mode == "hand") ++stats.HandSequence;
+                if (mode == "revision") ++stats.Revision;
+                return result;
+            }
+            int FailStats(IntPtr h, ref RuntimeStatsV3Native value) {
+                injected = true;
+                if (mode == "stats-error") throw new InvalidOperationException("stats-error");
+                return mode == "stats-busy" ? RuntimeControlBindings.Busy : RuntimeControlBindings.NoData;
+            }
+            int BusyJournal(IntPtr h, ulong after, IntPtr buffer, uint capacity, ref RuntimeObservationReadNative read) {
+                injected = true;
+                return RuntimeControlBindings.Busy;
+            }
+            try {
+                for (int i = 0; !session.PollInitialization(out string error); ++i) {
+                    Assert.That(error, Is.Empty); Assert.Less(i, 2000); System.Threading.Thread.Sleep(5);
+                }
+                Send(42);
+                for (int i = 0; !session.PollLatestResult(); ++i) { Assert.Less(i, 2000); System.Threading.Thread.Sleep(5); }
+                Assert.AreEqual(42, session.SourceFrameId); Assert.AreEqual(1, session.BodyCount);
+                long before = session.ResultSequence, stamp = session.SourceTimestampUs;
+                int sampled = session.SampledCount;
+                Send(43);
+                for (int i = 0; ; ++i) {
+                    if (session.TryGetRuntimeProgress(out var p) && p.FrameId == 43) break;
+                    Assert.Less(i, 2000); System.Threading.Thread.Sleep(5);
+                }
+                // 模拟仍在使用旧表的插件。所有正常返回均由真实原生插件产生。
+                pairField?.SetValue(api, null);
+                if (mode.StartsWith("stats-")) statsField.SetValue(api, new RuntimeControlBindings.StatsFn(FailStats));
+                else if (mode == "identity-busy") journalField.SetValue(api, new RuntimeControlBindings.ObservationsFn(BusyJournal));
+                else {
+                    copyField.SetValue(api, new RuntimeControlBindings.CopyFn(Copy));
+                }
+                if (mode.EndsWith("error")) Assert.That(Assert.Throws<InvalidOperationException>(() => session.PollLatestResult()).Message, Is.EqualTo(mode));
+                else Assert.False(session.PollLatestResult());
+                Assert.True(injected);
+                Assert.AreEqual(before, session.ResultSequence); Assert.AreEqual(42, session.SourceFrameId);
+                Assert.AreEqual(stamp, session.SourceTimestampUs); Assert.AreEqual(stamp, session.Bodies[0].ObservationTimestampUs);
+                Assert.AreEqual(sampled, session.SampledCount);
+                Assert.True(session.CopyRegions(before, new int[8], out _));
+                Restore();
+                Assert.True(session.PollLatestResult());
+                Assert.AreEqual(mode == "interleave" ? 44 : 43, session.SourceFrameId);
+                Assert.AreEqual(session.SourceTimestampUs, session.Bodies[0].ObservationTimestampUs);
+            } finally {
+                Restore(); pin.Free(); session.RequestClose();
+                for (int i = 0; !session.TryCompleteClose(); ++i) { Assert.Less(i, 2000); System.Threading.Thread.Sleep(5); }
+            }
+        }
+
         [Test]
         [Platform("Win")]
         public void CompletedStartIsNotQueriedAgainAndCloseStillWins()

@@ -185,6 +185,21 @@ namespace HumanVision
                 return false;
             }
         }
+        internal bool SupportsPairedCopy => api.CopyPair != null;
+        internal bool TryCopyPair(long sampleTime, IntPtr raw, IntPtr sampled, out RuntimePairNative pair)
+        {
+            lock (gate) {
+                pair = new RuntimePairNative { Size = (uint)Marshal.SizeOf<RuntimePairNative>(), Version = 1 };
+                if (released || closeRequested || api.CopyPair == null) return false;
+                int result = api.CopyPair(controller, sampleTime, raw, sampled, 8, ref pair);
+                if (result < 0) Check(result, "paired snapshot");
+                if (result != RuntimeControlBindings.Ok || pair.Version != 1 ||
+                    pair.Size != Marshal.SizeOf<RuntimePairNative>() || pair.RawCount > 8 || pair.SampledCount > 8 ||
+                    pair.Progress.Version != 3 || pair.Progress.Size != Marshal.SizeOf<RuntimeStatsV3Native>()) return false;
+                LastStats = pair.Progress;
+                return true;
+            }
+        }
         internal int Copy(long sampleTime, IntPtr bodies, uint capacity, out uint written, ref RuntimeStatsNative stats)
         {
             lock (gate) {
@@ -209,7 +224,9 @@ namespace HumanVision
             lock (gate) {
                 stats = new RuntimeStatsV3Native { Size = (uint)Marshal.SizeOf<RuntimeStatsV3Native>(), Version = 3 };
                 if (released || closeRequested) return false;
-                Check(api.GetStatsV3(controller, ref stats), "native progress"); LastStats = stats; return true;
+                int status = api.GetStatsV3(controller, ref stats);
+                if (status == RuntimeControlBindings.Busy || status == RuntimeControlBindings.NoData) return false;
+                Check(status, "native progress"); LastStats = stats; return true;
             }
         }
         internal bool TryGetProgress(out HumanVisionRuntimeProgress progress)
@@ -227,10 +244,10 @@ namespace HumanVision
                 }
                 long capture = stats.Runtime.CaptureTimestampUs;
                 RuntimeObservationHeaderNative identity = default;
-                bool published = stats.Runtime.SourceFrameId > 0 || stats.Runtime.FreshObservationFrames > 0;
+                bool published = stats.Runtime.PublicationTimestampUs > 0 || stats.Runtime.SourceFrameId > 0;
                 bool found = published && FindIdentity(progressReader, stats.Runtime.SourceFrameId, 0,
                     stats.SourceId, stats.Generation, stats.ConfigEpoch, out identity);
-                if (!found && stats.Runtime.SourceFrameId > 0) return false;
+                if (!found && published) return false;
                 progress = new HumanVisionRuntimeProgress {
                     SourceId = found ? identity.SourceId : stats.SourceId,
                     Generation = found ? identity.Generation : stats.Generation,
@@ -281,7 +298,7 @@ namespace HumanVision
         {
             int status = reader.Find(api.ReadObservations, controller, observationBuffer, activeRevision,
                 frame, body, source, generation, epoch, out identity);
-            if (status == RuntimeControlBindings.NoData) return false;
+            if (status == RuntimeControlBindings.NoData || status == RuntimeControlBindings.Busy) return false;
             Check(status, "canonical identity journal");
             return true;
         }

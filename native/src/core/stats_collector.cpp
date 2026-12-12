@@ -89,25 +89,30 @@ bool StatsCollectorV2::Publish(const std::int64_t frame_id, const std::uint32_t 
                               const std::int64_t capture_us, const std::int64_t published_us,
                               std::int64_t pose_frame_id, const float pose_total_ms,
                               const bool detector_keyframe, const std::uint32_t posed_people,
-                              const bool clock_domain_prevalidated) {
+                              const bool clock_domain_prevalidated, const bool external_clock) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (pose_frame_id < 0) pose_frame_id = frame_id;
     // Ten seconds is an explicit clock-domain sanity bound, not an acceptance
     // age threshold. The device gate checks the much tighter P95 requirement.
     if (frame_id <= last_frame_ || capture_us <= last_capture_ || capture_us <= 0 ||
-        published_us < capture_us || (!clock_domain_prevalidated && published_us - capture_us > 10'000'000) ||
+        published_us <= 0 || (!external_clock && (published_us < capture_us ||
+        (!clock_domain_prevalidated && published_us - capture_us > 10'000'000))) ||
         pose_frame_id != frame_id || body_count > HV_MAX_PEOPLE ||
         !std::isfinite(pose_total_ms) || pose_total_ms < 0.0F) return false;
     if (!first_publication_) first_publication_ = published_us;
     last_frame_ = frame_id; last_capture_ = capture_us;
     stats_.source_frame_id = frame_id;
-    stats_.capture_timestamp_us = capture_us;
+    stats_.capture_timestamp_us = external_clock ? 0 : capture_us;
     stats_.publication_timestamp_us = published_us;
     ++stats_.fresh_observation_frames;
-    const float age = static_cast<float>(published_us - capture_us) / 1000.0F;
-    publication_times_[ages_.next] = published_us;
-    ages_.Push(age);
-    (detector_keyframe ? detector_ages_ : pose_ages_).Push(age);
+    publication_times_[publication_next_] = published_us;
+    publication_next_ = (publication_next_ + 1) % kWindow;
+    publication_count_ = std::min(kWindow, publication_count_ + 1);
+    if (!external_clock) {
+        const float age = static_cast<float>(published_us - capture_us) / 1000.0F;
+        ages_.Push(age);
+        (detector_keyframe ? detector_ages_ : pose_ages_).Push(age);
+    }
     const auto divisor = posed_people ? posed_people : body_count;
     if (divisor) pose_body_ms_.Push(pose_total_ms / divisor);
     return true;
@@ -115,7 +120,13 @@ bool StatsCollectorV2::Publish(const std::int64_t frame_id, const std::uint32_t 
 
 void StatsCollectorV2::BeginSourceEpoch() {
     std::lock_guard<std::mutex> lock(mutex_);
-    last_frame_=last_capture_=0;
+    last_frame_ = -1;
+    last_capture_ = 0;
+    stats_.source_frame_id=stats_.capture_timestamp_us=stats_.publication_timestamp_us=0;
+}
+
+void StatsCollectorV2::InvalidateCurrent() {
+    std::lock_guard<std::mutex> lock(mutex_);
     stats_.source_frame_id=stats_.capture_timestamp_us=stats_.publication_timestamp_us=0;
 }
 
@@ -123,7 +134,7 @@ void StatsCollectorV2::Sample(const std::int64_t frame_id, const std::int64_t sa
     std::lock_guard<std::mutex> lock(mutex_);
     const auto time=sampled_us==0?std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count():sampled_us;
-    if (frame_id != last_frame_ || frame_id <= 0 || time<=0 || time<=last_sample_) return;
+    if (frame_id != last_frame_ || !stats_.publication_timestamp_us || time<=0 || time<=last_sample_) return;
     ++stats_.output_samples;
     if (!first_sample_) first_sample_ = time;
     last_sample_ = time;
@@ -142,10 +153,10 @@ HV_RuntimeStatsV2 StatsCollectorV2::Snapshot(std::int64_t now_us,
     result.capture_provenance=provenance;
     result.sensor_capture_age_p50_ms=std::numeric_limits<float>::quiet_NaN();
     result.sensor_capture_age_p95_ms=std::numeric_limits<float>::quiet_NaN();
-    if (ages_.count) {
+    if (publication_count_) {
         result.age_p50_ms = ages_.Quantile(.5F);
         result.age_p95_ms = ages_.Quantile(.95F);
-        if (provenance == HV_CAPTURE_PROVENANCE_SENSOR_VERIFIED) {
+        if (provenance == HV_CAPTURE_PROVENANCE_SENSOR_VERIFIED && stats_.capture_timestamp_us > 0) {
             result.sensor_capture_age_p50_ms = result.age_p50_ms;
             result.sensor_capture_age_p95_ms = result.age_p95_ms;
         }
@@ -156,7 +167,7 @@ HV_RuntimeStatsV2 StatsCollectorV2::Snapshot(std::int64_t now_us,
         result.pose_per_body_p50_ms = pose_body_ms_.Quantile(.5F);
         result.pose_per_body_p95_ms = pose_body_ms_.Quantile(.95F);
         std::size_t current=0;std::int64_t first=0;
-        for(std::size_t i=0;i<ages_.count;++i){const auto time=publication_times_[i];
+        for(std::size_t i=0;i<publication_count_;++i){const auto time=publication_times_[i];
             if(time>0&&time<=now_us&&now_us-time<=10'000'000){++current;first=first?std::min(first,time):time;}}
         if(current>1&&now_us>first)result.fresh_observation_fps=
             static_cast<float>(current-1)*1'000'000.0F/static_cast<float>(now_us-first);

@@ -178,7 +178,7 @@ bool RuntimeSession::SetRegions(const HV_Rect* regions,uint32_t count,int64_t re
  if(revision<=revision_){error="Region revision must increase";return false;}
  region_count_=count;for(uint32_t i=0;i<count;++i)regions_[i]=regions[i];revision_=revision;
  if(gpu_)gpu_->SetRevision(revision);
- regions_pending_=true;stats_.region_revision=revision;
+ regions_pending_=true;stats_.region_revision=revision;stats_v2_.InvalidateCurrent();
  stats_.source_frame_id=stats_.source_timestamp_us=0;Notify();return true;
 }
 bool RuntimeSession::AcceptGpuObservation(const GpuRuntimeHost::Completion& completion){
@@ -211,22 +211,22 @@ bool RuntimeSession::AcceptGpuObservation(const GpuRuntimeHost::Completion& comp
   for(const auto& joint:frame.bodies[i].joints)
    if(joint.valid&&(joint.observation_timestamp_us!=frame.source_timestamp_us||joint.prediction_ms!=0)){
     ++runtime_errors_;error_="GPU observation rejected: stale or predicted joint provenance";return false;}
- services_.Observe(assigned.frame,revision,false,assigned.region_indices.data(),
-                   assigned.crop_track_ids.data());
- body_sequence_=frame.sequence;
- stats_.body_sequence=frame.sequence;
- stats_.source_frame_id=frame.source_frame_id;stats_.source_timestamp_us=frame.source_timestamp_us;
- stats_.preprocess_ms=frame.preprocess_ms;stats_.inference_ms=frame.inference_ms;
- stats_.postprocess_ms=frame.postprocess_ms;
  const auto published_us=std::chrono::duration_cast<std::chrono::microseconds>(
      std::chrono::steady_clock::now().time_since_epoch()).count();
  // The source capture clock accompanies the host observation separately from
  // Unity's display clock; the host stores the pair atomically with this result.
  const auto& pipeline=completion.diagnostics;
- if(!stats_v2_.Publish(frame.source_frame_id,services_.Raw().count,capture_steady_us,
+ if(!stats_v2_.Publish(frame.source_frame_id,assigned.frame.body_count,capture_steady_us,
                    published_us,frame.source_frame_id,frame.inference_ms,
                    pipeline.detector_keyframe,pipeline.pose_person_count,true)){
-  ++runtime_errors_;error_="GPU observation rejected after publication prevalidation";return false;}
+  ++runtime_errors_;error_="GPU observation rejected during publication validation";return false;}
+ services_.Observe(assigned.frame,revision,false,assigned.region_indices.data(),
+                   assigned.crop_track_ids.data());
+ body_sequence_=frame.sequence;
+ ++stats_.body_sequence;
+ stats_.source_frame_id=frame.source_frame_id;stats_.source_timestamp_us=frame.source_timestamp_us;
+ stats_.preprocess_ms=frame.preprocess_ms;stats_.inference_ms=frame.inference_ms;
+ stats_.postprocess_ms=frame.postprocess_ms;
  error_.clear();
  PublishObservation(ObservationKind::Body,envelope);
  return true;
@@ -234,28 +234,43 @@ bool RuntimeSession::AcceptGpuObservation(const GpuRuntimeHost::Completion& comp
 void RuntimeSession::AcceptBodyObservation(const RuntimeHost::Completion& completion){
  const auto& frame=completion.frame;const auto& envelope=completion.envelope;
  const auto revision=envelope.region_revision;
- if(frame.sequence>body_sequence_){
-  body_sequence_=frame.sequence;
-  if(revision==revision_&&envelope.source_id==active_envelope_.source_id&&
-     envelope.generation==active_envelope_.generation&&envelope.config_epoch==active_envelope_.config_epoch){
-   const auto elapsed=frame.source_timestamp_us-stats_.source_timestamp_us;
-   if(stats_.source_timestamp_us&&elapsed>0){float fps=1e6F/float(elapsed);stats_.body_fps=stats_.body_fps?stats_.body_fps*.8F+fps*.2F:fps;}
-   auto assigned=AssignRegions(frame,RegionSet{regions_,region_count_},revision,services_.Anchors());
-   services_.Observe(assigned.frame,revision,true,assigned.region_indices.data());
-   stats_.body_sequence=frame.sequence;
-   stats_.source_frame_id=frame.source_frame_id;stats_.source_timestamp_us=frame.source_timestamp_us;
-   stats_.preprocess_ms=frame.preprocess_ms;stats_.inference_ms=frame.inference_ms;stats_.postprocess_ms=frame.postprocess_ms;
-   // CPU-delivered tensor profiles publish the same fresh-observation metrics
-   // as GPU profiles. Repeated render samples never increment this counter.
-   const auto published=std::chrono::duration_cast<std::chrono::microseconds>(
-       std::chrono::steady_clock::now().time_since_epoch()).count();
-   const auto& diagnostics=completion.diagnostics;
-   stats_v2_.Publish(frame.source_frame_id,services_.Raw().count,frame.source_timestamp_us,
-       published,frame.source_frame_id,frame.inference_ms,diagnostics.detector_keyframe,
-       diagnostics.pose_person_count);
-   PublishObservation(ObservationKind::Body,envelope);
-  }
+ // Worker sequence numbers may have gaps. Only accepted observations advance the public sequence.
+ if(frame.sequence<=body_sequence_)return;
+ body_sequence_=frame.sequence;
+ if(revision!=revision_||envelope.source_id!=active_envelope_.source_id||
+    envelope.generation!=active_envelope_.generation||envelope.config_epoch!=active_envelope_.config_epoch)return;
+ const auto& clock=envelope.source_timestamp;
+ if(frame.source_frame_id!=envelope.frame_id||!clock.valid||frame.source_timestamp_us!=clock.microseconds||
+    frame.width<=0||frame.height<=0||frame.body_count>HV_MAX_PEOPLE||
+    !std::isfinite(frame.preprocess_ms)||frame.preprocess_ms<0||
+    !std::isfinite(frame.postprocess_ms)||frame.postprocess_ms<0){
+  ++runtime_errors_;error_="CPU observation rejected: invalid source metadata";return;
  }
+ const auto assigned=AssignRegions(frame,RegionSet{regions_,region_count_},revision,services_.Anchors());
+ const auto published=std::chrono::duration_cast<std::chrono::microseconds>(
+     std::chrono::steady_clock::now().time_since_epoch()).count();
+ // Legacy submissions can use a media timeline. Preserve the source timestamp in V1,
+ // but never subtract a known external timestamp from the local monotonic clock.
+ const bool external=clock.domain==FrameClockDomain::kMediaPresentation||
+     clock.domain==FrameClockDomain::kInputMonotonic||
+     (clock.domain==FrameClockDomain::kUnspecified&&
+       (clock.microseconds>published||clock.microseconds<published-10'000'000));
+ const auto& diagnostics=completion.diagnostics;
+ // No other writer or reader can observe a partial commit under the session mutex.
+ if(!CanPublish(assigned,revision_)||!stats_v2_.Publish(frame.source_frame_id,assigned.frame.body_count,
+    frame.source_timestamp_us,published,frame.source_frame_id,frame.inference_ms,
+    diagnostics.detector_keyframe,diagnostics.pose_person_count,false,external)){
+  ++runtime_errors_;error_="CPU observation rejected: duplicate frame, incompatible clock or invalid timing";return;
+ }
+ const auto elapsed=frame.source_timestamp_us-stats_.source_timestamp_us;
+ if(stats_.source_timestamp_us&&elapsed>0){float fps=1e6F/float(elapsed);stats_.body_fps=stats_.body_fps?stats_.body_fps*.8F+fps*.2F:fps;}
+ services_.Observe(assigned.frame,revision,true,assigned.region_indices.data());
+ ++stats_.body_sequence;
+ stats_.source_frame_id=frame.source_frame_id;stats_.source_timestamp_us=frame.source_timestamp_us;
+ stats_.preprocess_ms=frame.preprocess_ms;stats_.inference_ms=frame.inference_ms;stats_.postprocess_ms=frame.postprocess_ms;
+ external_clock_=external;
+ error_.clear();
+ PublishObservation(ObservationKind::Body,envelope);
 }
 void RuntimeSession::AcceptHandObservation(const RuntimeHost::Completion& completion){
  const auto& frame=completion.frame;const auto& envelope=completion.envelope;
@@ -268,18 +283,26 @@ void RuntimeSession::AcceptHandObservation(const RuntimeHost::Completion& comple
    last_hand_result_time_=frame.source_timestamp_us;PublishObservation(ObservationKind::Hand,envelope);}
  }
 }
-BodySnapshot RuntimeSession::Copy(int64_t sample_time,HV_RuntimeStatsV1& stats){
+BodySnapshot RuntimeSession::Copy(int64_t sample_time,HV_RuntimeStatsV1& stats,
+                                  BodySnapshot* raw,FrameEnvelope* identity,HV_RuntimeStatsV2* metrics){
  HV0_LOCK(lock,mutex_,"lock.session_copy");stats=stats_;stats.dropped_frames=input_.dropped_frames()+body_.DroppedFrames()+hand_.DroppedFrames();
+ if(identity)*identity=active_envelope_;
+ if(raw)*raw=regions_pending_?BodySnapshot{}:services_.Raw();
  if(regions_pending_)return {};
  if(sample_time)stats_v2_.Sample(stats_.source_frame_id);
- return gpu_?services_.Raw():(sample_time?services_.Sample(sample_time):services_.Raw());
+ if(metrics)*metrics=StatsV2Locked();
+ if(sample_time&&!gpu_)return services_.Sample(sample_time);
+ return raw?*raw:services_.Raw();
 }
 void RuntimeSession::RecordSourceArrival(bool rate_limited) noexcept {
  source_frames_seen_.fetch_add(1,std::memory_order_relaxed);
  if(rate_limited)source_rate_limited_drops_.fetch_add(1,std::memory_order_relaxed);
 }
 HV_RuntimeStatsV2 RuntimeSession::StatsV2(){
- HV0_LOCK(lock,mutex_,"lock.session_stats");auto result=stats_v2_.Snapshot(0,capture_provenance_.load(std::memory_order_relaxed));
+ HV0_LOCK(lock,mutex_,"lock.session_stats");return StatsV2Locked();
+}
+HV_RuntimeStatsV2 RuntimeSession::StatsV2Locked(){
+ auto result=stats_v2_.Snapshot(0,capture_provenance_.load(std::memory_order_relaxed));
  result.source_frames_seen=source_frames_seen_.load(std::memory_order_relaxed);
  result.source_rate_limited_drops=source_rate_limited_drops_.load(std::memory_order_relaxed);
  const auto now=std::chrono::duration_cast<std::chrono::microseconds>(
@@ -343,14 +366,14 @@ std::string RuntimeSession::Diagnostics()const{
  const auto now=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
  const auto sample=services_.Diagnostics(now);const auto pipeline=body_.Diagnostics();const auto backend=factory_->SelectionDiagnostics();
  const auto state=sample.state==BodySampleState::Predicted?"Predicted":sample.state==BodySampleState::Held?"Held":"Stale";
- const double age=stats_.source_timestamp_us>0&&now>=stats_.source_timestamp_us?double(now-stats_.source_timestamp_us)/1000.:-1.;
+ const double age=!external_clock_&&stats_.source_timestamp_us>0&&now>=stats_.source_timestamp_us?double(now-stats_.source_timestamp_us)/1000.:-1.;
  std::ostringstream out;out<<std::fixed<<std::setprecision(1)
   <<"Profile="<<profile_->id<<"\nPipeline="<<profile_->body.plugin->api.plugin_id
   <<"\nRequested backend="<<backend.requested<<"\nActual backend="<<backend.actual
   <<"\nRaw observation bodies="<<services_.Raw().count<<"\nTracked bodies="<<sample.tracked_body_count
   <<"\nSampled bodies="<<sample.sampled_body_count<<"\nRaw body FPS="<<stats_.body_fps
   <<"\nBody pre/infer/post ms="<<stats_.preprocess_ms<<" / "<<stats_.inference_ms<<" / "<<stats_.postprocess_ms
-  <<"\nResult age ms="<<age<<"\nObservation period EWMA ms="<<sample.observation_period_ewma_ms
+  <<"\nResult clock="<<(external_clock_?"external clock":"runtime monotonic")<<"\nResult age ms="<<age<<"\nObservation period EWMA ms="<<sample.observation_period_ewma_ms
   <<"\nRender hold ms="<<sample.render_hold_ms<<"\nSample age ms="<<sample.sample_age_ms
   <<"\nSample state="<<state<<"\nDropped input frames="<<input_.dropped_frames()
   <<"\nDropped body frames="<<body_.DroppedFrames()<<"\nHands enabled="<<(profile_->hands_enabled?"true":"false");
@@ -452,7 +475,8 @@ void RuntimeSession::Run(){
    }else{
     HV0_EVENT(decision==FrameRateCredit::Decision::RateLimited?"rate_skip":"invalid_time",hvstage0::Identity(envelope));
    }
-   if(profile_->hands_enabled&&!hand_.Busy()){
+   if(profile_->hands_enabled&&!hand_.Busy()&&source.frame_id>stats_.source_frame_id&&
+      source.timestamp_us>stats_.source_timestamp_us){
     HV_RegionOfInterestV1 rois[2]{};auto size=services_.HandRequests(rois,2,source.timestamp_us,1000000/profile_->hand_fps);
     if(size&&!hand_.Submit(source,envelope,rois,size,error)){error_=error;++runtime_errors_;}
    }

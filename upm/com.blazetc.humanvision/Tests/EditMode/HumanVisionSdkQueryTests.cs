@@ -46,6 +46,72 @@ namespace HumanVision.Tests
                 new object[] { position, time, 0f }, null);
         }
         private void Observe(params HumanVisionBody[] bodies) => Call("Observe", bodies, bodies.Length, 7L, 12L, 1000000L, true);
+        [Test] public void SameBodyHandRefreshDoesNotReplaceIdentityOrAdvanceObservation()
+        {
+            var current = (HumanVisionSkeletonQueries)query;
+            var original = Fixture(0, 11);
+            Observe(original);
+            SetJoint(original, HumanVisionCanonicalJointId.ShoulderLeft, new Vector2(.1f, .4f));
+            original.HandJoints[0] = original.CanonicalJoints[(int)HumanVisionCanonicalJointId.ShoulderLeft].Position;
+            var bodies = new[] { original };
+            Assert.True(current.RefreshCurrent(bodies, 1, 7, 12, 1000000));
+            Assert.True(Body(0, 1050000, out var body)); Assert.True(body.HandJoints[0].Valid);
+            original.StableTrackId = 22; original.HandJoints[0] = default;
+            Assert.False(current.RefreshCurrent(bodies, 1, 7, 12, 1000000));
+            Assert.False(current.RefreshCurrent(bodies, 1, 8, 13, 1000000));
+            Assert.AreEqual(11, body.StableTrackId); Assert.True(body.HandJoints[0].Valid);
+            Assert.False(current.HasFreshResult(3000000));
+            Assert.True(current.Observe(bodies, 0, 8, 13, 1100000, true));
+            Assert.True(current.HasFreshResult(1100000)); Assert.False(Body(0, 1100000, out _));
+        }
+
+        [Test] public void RejectedFacadeResultKeepsItsOwnMetadata()
+        {
+            var go = new GameObject("accepted result");
+            go.SetActive(false);
+            try {
+                var sdk = go.AddComponent<HumanVisionSdk>();
+                var type = typeof(HumanVisionSdk);
+                const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+                type.GetField("raw", flags).SetValue(sdk, query);
+                type.GetField("manager", flags).SetValue(sdk, go.AddComponent<HumanVisionManager>());
+                Observe(Fixture(0, 11));
+                type.GetMethod("OnResult", flags).Invoke(sdk, new object[] { 8L });
+                Assert.AreEqual(7, sdk.ResultSequence);
+                Assert.AreEqual(12, sdk.SourceFrameId);
+                Assert.AreEqual(1000000, sdk.SourceTimestampUs);
+                Call("Clear");
+                Assert.AreEqual(0, sdk.ResultSequence);
+                Assert.AreEqual(-1, sdk.SourceFrameId);
+                Assert.AreEqual(0, sdk.SourceTimestampUs);
+            } finally { UnityEngine.Object.DestroyImmediate(go); }
+        }
+
+        [Test] public void RejectedPollKeepsAcceptedGraph()
+        {
+            var original = Fixture(0, 11);
+            SetJoint(original, HumanVisionCanonicalJointId.ShoulderLeft, new Vector2(.1f, .4f));
+            original.HandJoints[0] = original.Joints[0] = original.CanonicalJoints[(int)HumanVisionCanonicalJointId.ShoulderLeft].Position;
+            var bodies = new[] { original };
+            Assert.True((bool)Call("Observe", bodies, 1, 7L, 101L, 1000000L, true));
+            original.StableTrackId = 22;
+            original.RegionIndex = 1;
+            SetJoint(original, HumanVisionCanonicalJointId.ShoulderLeft, new Vector2(.9f, .8f));
+            original.HandJoints[0] = original.Joints[0] = default;
+            Assert.False((bool)Call("Observe", bodies, 1, 8L, 102L, 1000000L, false));
+            Assert.True(Body(0, 1050000, out var last));
+            Assert.AreEqual(11, last.StableTrackId);
+            Assert.AreEqual(0, last.RegionIndex);
+            Assert.AreEqual(.1f, last.CanonicalJoints[(int)HumanVisionCanonicalJointId.ShoulderLeft].Position.Normalized.x);
+            Assert.True(last.Joints[0].Valid);
+            Assert.True(last.HandJoints[0].Valid);
+            Assert.False(Body(1, 1050000, out _));
+            Assert.True((bool)Call("Observe", bodies, 1, 8L, 102L, 1000000L, true));
+            Assert.False(Body(0, 1050000, out _));
+            Assert.True(Body(1, 1050000, out var next));
+            Assert.AreEqual(22, next.StableTrackId);
+        }
+
         [Test] public void SparseSlotsDoNotBecomeCompactIndices()
         {
             Observe(Fixture(3, 4294967311));

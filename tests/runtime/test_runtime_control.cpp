@@ -35,6 +35,53 @@ void Close(const HV_RuntimeControlApiV1& api,HV_RuntimeControllerHandle h) {
     }
 }
 }
+TEST(RuntimeControl, RawAndSampleShareBaseTablePreservesOldPrefix) {
+    struct Extended { HV_RuntimeControlApiV1 prefix; void* pair; uint64_t sentinel; };
+    Extended query{{sizeof(HV_RuntimeControlApiV1),1},nullptr,0x5678};
+    ASSERT_EQ(HV_QueryRuntimeControlApiV1(1,&query.prefix),HV_CONTROL_OK);
+    EXPECT_EQ(query.prefix.struct_size,sizeof(HV_RuntimeControlApiV1));
+    EXPECT_EQ(query.pair,nullptr);
+    query.prefix.struct_size=offsetof(Extended,sentinel);
+    ASSERT_EQ(HV_QueryRuntimeControlApiV1(1,&query.prefix),HV_CONTROL_OK);
+    EXPECT_EQ(query.prefix.struct_size,offsetof(Extended,sentinel));
+    EXPECT_NE(query.pair,nullptr);
+    EXPECT_EQ(query.sentinel,0x5678u);
+}
+
+TEST(RuntimeControl, RawAndSampleShareBaseAndRevisionInvalidatesBoth) {
+    humanvision::runtime::RuntimePairTable ext{{sizeof(ext),1}};
+    auto& api=ext.prefix;
+    ASSERT_EQ(HV_QueryRuntimeControlApiV1(1,&api),0);
+    ASSERT_TRUE(ext.copy_pair);
+    auto config=Config();HV_RuntimeControllerHandle h=nullptr;char error[256]{};
+    ASSERT_EQ(api.CreateDeferred(&config,&h,error,sizeof(error)),0);
+    struct Cleanup{const HV_RuntimeControlApiV1& api;HV_RuntimeControllerHandle h;~Cleanup(){Close(api,h);}} cleanup{api,h};
+    uint64_t request=0;ASSERT_EQ(api.RequestStart(h,&request),0);
+    ASSERT_EQ(Wait(api,h,request).status,HV_REQUEST_SUCCEEDED);
+    auto pixels=humanvision::test::ReadBytes(HV_TEST_RAW_IMAGE_PATH);
+    auto frame=humanvision::test::MakeBgrFrame(pixels,218,346,42,HV_RuntimeClockUs());
+    ASSERT_EQ(api.Submit(h,&frame),0);
+    HV_CanonicalBodyV1 raw[8]{},sample[8]{};
+    humanvision::runtime::RuntimePair pair{sizeof(pair),1};
+    ASSERT_EQ(ext.copy_pair(h,HV_RuntimeClockUs(),raw,sample,1,&pair),HV_ERR_INVALID_ARGUMENT);
+    auto end=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+    do{
+        ASSERT_EQ(ext.copy_pair(h,HV_RuntimeClockUs(),raw,sample,8,&pair),0);
+        if(pair.stats.body_sequence)break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }while(std::chrono::steady_clock::now()<end);
+    ASSERT_EQ(pair.raw_count,1u);ASSERT_EQ(pair.sampled_count,1u);
+    EXPECT_EQ(raw[0].source_frame_id,42);EXPECT_EQ(sample[0].source_frame_id,42);
+    EXPECT_EQ(pair.stats.source_frame_id,42);EXPECT_EQ(raw[0].track_id,sample[0].track_id);
+    EXPECT_EQ(pair.progress.api_version,3u);
+    EXPECT_EQ(pair.progress.struct_size,sizeof(HV_RuntimeStatsV3));
+    EXPECT_EQ(pair.progress.runtime.source_frame_id,pair.stats.source_frame_id);
+    EXPECT_EQ(pair.progress.config_epoch,pair.config_epoch);
+    EXPECT_GT(pair.config_epoch,0u);
+    HV_Rect region{0,0,1,1};ASSERT_EQ(api.SetRegions(h,&region,1,1),0);
+    EXPECT_EQ(ext.copy_pair(h,HV_RuntimeClockUs(),raw,sample,8,&pair),HV_CONTROL_NO_DATA);
+}
+
 TEST(RuntimeControl, RejectsWrongSizeAndVersionWithoutWritingTail) {
     HV_RuntimeControlApiV1 api{sizeof(api),1};
     EXPECT_EQ(HV_QueryRuntimeControlApiV1(99,&api),HV_ERR_INVALID_ARGUMENT);

@@ -71,11 +71,25 @@ namespace HumanVision.Interop
             ReadObservations, Submit, SetRegions, GetDiagnostics, CopyPreview, RequestSnapshot, CopySnapshot, CancelSnapshot;
         internal IntPtr GetSourceProgressV1, AttachLivePreviewV1;
     }
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    internal struct RuntimePairNative
+    {
+        internal uint Size, Version, RawCount, SampledCount;
+        internal ulong SourceId, Generation, ConfigEpoch;
+        internal RuntimeStatsNative Stats;
+        internal RuntimeStatsV3Native Progress;
+    }
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    internal struct RuntimePairTableNative
+    {
+        internal RuntimeControlTableNative Prefix;
+        internal IntPtr CopyPair;
+    }
     internal sealed class RuntimeControlBindings
     {
         internal const int Ok = 0, Busy = 1, NoData = 2, Unsupported = 3, Timeout = 4, BufferTooSmall = 5;
         [DllImport("humanvision", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int HV_QueryRuntimeControlApiV1(uint version, ref RuntimeControlTableNative table);
+        private static extern int HV_QueryRuntimeControlApiV1(uint version, ref RuntimePairTableNative table);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int CreateFn(ref RuntimeControllerConfigNative config, out IntPtr handle, StringBuilder error, uint capacity);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int RequestFn(IntPtr handle, out ulong request);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int SourceFn(IntPtr handle, ref RuntimeSourceNative source, out ulong request);
@@ -96,7 +110,9 @@ namespace HumanVision.Interop
         internal readonly RequestFn RequestStart, RequestClose, RequestSnapshot;
         internal readonly SourceFn RequestSource;
         internal readonly ReleaseFn TryRelease;
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int CopyPairFn(IntPtr handle, long sampleTime, IntPtr raw, IntPtr sampled, uint capacity, ref RuntimePairNative pair);
         internal readonly CopyFn Copy;
+        internal readonly CopyPairFn CopyPair;
         internal readonly StatusFn GetRequestStatus;
         internal readonly CapsFn GetCapabilities;
         internal readonly StatsFn GetStatsV3;
@@ -112,22 +128,27 @@ namespace HumanVision.Interop
         internal static RuntimeControlBindings Load()
         {
             if (instance != null) return instance;
-            var table = new RuntimeControlTableNative { Size = (uint)Marshal.SizeOf<RuntimeControlTableNative>(), Version = 1 };
+            var extended = new RuntimePairTableNative();
+            extended.Prefix.Size = (uint)Marshal.SizeOf<RuntimePairTableNative>();
+            extended.Prefix.Version = 1;
             int result;
-            try { result = HV_QueryRuntimeControlApiV1(1, ref table); }
+            try { result = HV_QueryRuntimeControlApiV1(1, ref extended); }
             catch (EntryPointNotFoundException e) { throw new NotSupportedException("The installed native SDK has no independent runtime API. Install the matching SDK/Input candidate together.", e); }
             // The unreleased 20-function table can still run while its matching
             // native candidate is being replaced. Cancellation is explicitly absent.
             uint requiredBytes = (uint)(8 + 20 * IntPtr.Size);
+            var table = extended.Prefix;
             if (result != 0 || table.Version != 1 || table.Size < requiredBytes)
                 throw new NotSupportedException("The native SDK independent runtime contract is incompatible (" + result + ").");
-            return instance = new RuntimeControlBindings(table);
+            return instance = new RuntimeControlBindings(table, extended.CopyPair);
         }
-        private RuntimeControlBindings(RuntimeControlTableNative t)
+        private RuntimeControlBindings(RuntimeControlTableNative t, IntPtr pair)
         {
             CreateDeferred = Function<CreateFn>(t.CreateDeferred); RequestStart = Function<RequestFn>(t.RequestStart);
             RequestSource = Function<SourceFn>(t.RequestSource); RequestClose = Function<RequestFn>(t.RequestClose);
             TryRelease = Function<ReleaseFn>(t.TryRelease); Copy = Function<CopyFn>(t.Copy);
+            CopyPair = t.Size >= Marshal.SizeOf<RuntimePairTableNative>() && pair != IntPtr.Zero
+                ? Function<CopyPairFn>(pair) : null;
             GetRequestStatus = Function<StatusFn>(t.GetRequestStatus); GetCapabilities = Function<CapsFn>(t.GetCapabilities);
             GetStatsV3 = Function<StatsFn>(t.GetStatsV3); Submit = Function<SubmitFn>(t.Submit);
             SetRegions = Function<RegionsFn>(t.SetRegions); GetDiagnostics = Function<DiagnosticsFn>(t.GetDiagnostics);

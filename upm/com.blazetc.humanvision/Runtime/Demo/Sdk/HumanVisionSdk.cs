@@ -56,7 +56,8 @@ namespace HumanVision
         private HumanVisionSdkLifetime host, retirement;
         private HumanVisionSdkOptions active;
         private HumanVisionSkeletonQueries raw, sampled;
-        private long revision, minimumSequence, acceptedSequence;
+        private long revision, minimumSequence, pendingResult;
+        private int pendingFrame, sampleFrame = -1;
         private int operation;
         private bool acceptResults, sourceFresh, stopAfterRetirement;
         private ulong sourceId, sourceGeneration;
@@ -159,11 +160,11 @@ namespace HumanVision
         public Vector2Int SubmittedAnalysisInputSize => IsRunning && manager != null && manager.UsesIndependentInput ? manager.IndependentInputSize :
             IsRunning && bridge != null ? bridge.SubmittedAnalysisInputSize : Vector2Int.zero;
         /// <summary>原始结果序号。</summary>
-        public long ResultSequence => manager != null ? manager.ResultSequence : 0;
+        public long ResultSequence => raw?.Sequence ?? 0;
         /// <summary>来源帧 ID；未初始化为 -1。</summary>
-        public long SourceFrameId => manager != null ? manager.SourceFrameId : -1;
+        public long SourceFrameId => raw?.FrameId ?? -1;
         /// <summary>来源观测时间，单位微秒；CPU 使用 Runtime 单调时钟，GPU 使用 Unity 单调时钟。请用 ResultAgeMilliseconds 获取年龄。</summary>
-        public long SourceTimestampUs => manager != null ? manager.SourceTimestampUs : 0;
+        public long SourceTimestampUs => raw?.Timestamp ?? 0;
         /// <summary>当前结果年龄，毫秒；没有有效当前结果时为正无穷。</summary>
         public double ResultAgeMilliseconds => HasFreshResult ? (NowUs - SourceTimestampUs) / 1000d : double.PositiveInfinity;
         /// <summary>修改屏幕坐标使用的实际图像矩形。</summary>
@@ -195,20 +196,20 @@ namespace HumanVision
         }
         internal long RecognitionRevision => revision;
         internal bool HasNewEmptySplitPreviewResult(long sequence) =>
-            acceptedSequence > sequence && !CaptureAnalysisRuntimeViewFrames && (SeparateAnalysisSource != null || source is HumanVisionNativeFrameSource) &&
-            manager != null && acceptedSequence == manager.ResultSequence && manager.BodyCount == 0 && HasFreshResult;
+            ResultSequence > sequence && !CaptureAnalysisRuntimeViewFrames && (SeparateAnalysisSource != null || source is HumanVisionNativeFrameSource) &&
+            manager != null && ResultSequence == manager.ResultSequence && manager.BodyCount == 0 && HasFreshResult;
         internal bool TryGetRuntimeViewResult(out HumanVisionTextureFrame input, out Texture color, out long inputFrameId)
         {
             color = null; inputFrameId = -1;
             if (source is HumanVisionNativeFrameSource native) {
                 TryGetInputFrame(-1, out input);
-                if (CaptureAnalysisRuntimeViewFrames || !HasFreshResult || manager == null || acceptedSequence != manager.ResultSequence ||
+                if (CaptureAnalysisRuntimeViewFrames || !HasFreshResult || manager == null || ResultSequence != manager.ResultSequence ||
                     !native.TryGetMatchedFrame(manager.SourceFrameId, manager.ResultSourceId, manager.ResultGeneration, out var matched)) return false;
                 input = matched; color = matched.Texture; inputFrameId = matched.FrameId; return true;
             }
             return TryGetInputFrame(-1, out input) && HasFreshResult &&
                 input.SourceId == sourceId && input.Generation == sourceGeneration &&
-                acceptedSequence == manager.ResultSequence &&
+                ResultSequence == manager.ResultSequence &&
                 bridge.TryPresentRuntimeViewFrame(in input, manager.SourceFrameId, out color, out inputFrameId);
         }
         internal bool ProtectRuntimeViewColor(in HumanVisionTextureFrame frame) =>
@@ -479,7 +480,7 @@ namespace HumanVision
                 // 底层两个调用不是事务；失败后拒绝查询并停止，避免报告部分应用为成功。
                 Error(manager.LastError); BeginStop(); return false;
             }
-            revision = nextRevision; minimumSequence = manager.ResultSequence;
+            revision = nextRevision; minimumSequence = manager.ResultSequence; pendingResult = 0;
             raw = new HumanVisionSkeletonQueries(candidate); sampled = new HumanVisionSkeletonQueries(candidate);
             regionIndices = new int[candidate.MaxBodies];
             bridge?.ResetSplitRuntimeViewBinding();
@@ -497,7 +498,7 @@ namespace HumanVision
         {
             stopAfterRetirement = discardCandidate;
             if (discardCandidate) { initialization?.Abandon(); initialization = null; }
-            ++operation; acceptResults = sourceFresh = false; sourceId = sourceGeneration = 0;
+            ++operation; pendingResult = 0; acceptResults = sourceFresh = false; sourceId = sourceGeneration = 0;
             selectedRtspStream = default;
             ResetFrameRates(Time.realtimeSinceStartupAsDouble);
             raw?.Clear(); sampled?.Clear(); RefreshIdentityEvents();
@@ -523,7 +524,7 @@ namespace HumanVision
             // 解码流可先于首个分析结果就绪，切源判断优先使用解码端的身份。
             if (streaming) { id = decoder.SourceId; generation = decoder.Generation; }
             if (sourceId != 0 && (sourceId != id || sourceGeneration != generation)) {
-                raw?.Clear(); sampled?.Clear(); minimumSequence = ResultSequence; ResetFrameRates(now);
+                minimumSequence = ResultSequence; raw?.Clear(); sampled?.Clear(); ResetFrameRates(now);
             }
             sourceId = id; sourceGeneration = generation;
             if (admitted) {
@@ -543,7 +544,7 @@ namespace HumanVision
                 double validAgeUs = (active?.Recognition.MaximumResultAgeMilliseconds ?? 1000) * 1000d;
                 freshInput = IsFreshPublication(in frame, inputNowUs, validAgeUs);
                 if (sourceId != 0 && (sourceId != frame.SourceId || sourceGeneration != frame.Generation)) {
-                    raw?.Clear(); sampled?.Clear(); minimumSequence = ResultSequence;
+                    minimumSequence = ResultSequence; raw?.Clear(); sampled?.Clear();
                     ResetFrameRates(now);
                 }
                 sourceId = frame.SourceId; sourceGeneration = frame.Generation;
@@ -558,10 +559,13 @@ namespace HumanVision
             }
             publicationRate.Tick(now); analysisPublicationRate.Tick(now); resultRate.Tick(now);
             sourceFresh = freshInput;
-            if (HasFreshResult && manager != null) {
-                sampled.Clear();
-                sampled.Observe(manager.SampledBodies, manager.SampledBodyCount, manager.ResultSequence,
-                    manager.SourceFrameId, manager.SourceTimestampUs, true);
+            // 临时无进度时保留最后一个候选，下一帧重查。停流后也无需再等一份身体。
+            if (pendingResult != 0 && pendingFrame != Time.frameCount && sourceFresh && manager != null &&
+                pendingResult == manager.ResultSequence) OnResult(pendingResult);
+            if (HasFreshResult && manager != null && manager.ResultSequence == ResultSequence &&
+                manager.SourceFrameId == SourceFrameId && manager.SourceTimestampUs == SourceTimestampUs) {
+                // OnResult 可能已在本次更新中同步过采样数据。
+                if (sampleFrame != Time.frameCount || sampled.Sequence != ResultSequence) RefreshSample();
             } else sampled?.Clear();
             RefreshIdentityEvents();
             if (State == HumanVisionSdkState.Running && source?.State == InputSourceState.Error) {
@@ -590,30 +594,42 @@ namespace HumanVision
             return separate != null ? separate.TryGetLatestAnalysisFrame(afterFrameId, out frame) :
                 source != null && source.TryGetLatestFrame(afterFrameId, out frame);
         }
+        private void RefreshSample()
+        {
+            sampled.Clear();
+            sampled.Observe(manager.SampledBodies, manager.SampledBodyCount, ResultSequence,
+                SourceFrameId, SourceTimestampUs, true);
+            sampleFrame = Time.frameCount;
+        }
         private void OnResult(long sequence)
         {
-            if (manager != null && manager.UsesIndependentInput) {
-                if (!acceptResults || sequence <= minimumSequence || !manager.TryGetRuntimeProgress(out var progress) || !progress.Streaming ||
-                    manager.ResultSourceId != progress.SourceId || manager.ResultGeneration != progress.Generation || manager.ResultConfigEpoch != progress.ConfigEpoch) return;
+            pendingResult = 0;
+            if (!acceptResults || manager == null || sequence <= minimumSequence || sequence != manager.ResultSequence) return;
+            if (!manager.TryCopyRegionAssignments(regionIndices, out long currentRevision) || currentRevision != revision) return;
+            if (manager.UsesIndependentInput) {
+                if (!manager.TryGetRuntimeProgress(out var progress)) {
+                    pendingResult = sequence; pendingFrame = Time.frameCount; return;
+                }
+                if (!progress.Streaming || manager.ResultSourceId != progress.SourceId ||
+                    manager.ResultGeneration != progress.Generation || manager.ResultConfigEpoch != progress.ConfigEpoch) return;
                 if (sourceId != 0 && (sourceId != manager.ResultSourceId || sourceGeneration != manager.ResultGeneration)) {
                     raw.Clear(); sampled.Clear(); ResetFrameRates(Time.realtimeSinceStartupAsDouble);
                 }
                 sourceId = manager.ResultSourceId; sourceGeneration = manager.ResultGeneration; sourceFresh = true;
-                if (!manager.TryCopyRegionAssignments(regionIndices, out long nativeRevision) || nativeRevision != revision) return;
-                if (!raw.Observe(manager.Bodies, manager.BodyCount, sequence, manager.SourceFrameId, manager.SourceTimestampUs, true)) return;
-                acceptedSequence = sequence; resultRate.Observe(manager.SourceFrameId); RefreshIdentityEvents(); ResultUpdated?.Invoke(sequence); return;
+            } else {
+                if (!sourceFresh || !bridge.CanPresentResult(manager.SourceFrameId)) return;
+                if (!TryGetRecognitionSourceFrame(-1, out var input) || input.SourceId != sourceId || input.Generation != sourceGeneration) {
+                    raw.Clear(); sampled.Clear(); sourceFresh = false; minimumSequence = sequence; RefreshIdentityEvents(); return;
+                }
             }
-            if (!acceptResults || !sourceFresh || manager == null || sequence <= minimumSequence ||
-                !bridge.CanPresentResult(manager.SourceFrameId)) return;
-            // 帧像素已应用镜像/旋转。来源代次改变时拒绝上一代晚到结果。
-            if (!TryGetRecognitionSourceFrame(-1, out var input) || input.SourceId != sourceId || input.Generation != sourceGeneration) {
-                raw.Clear(); sampled.Clear(); sourceFresh = false; minimumSequence = sequence; RefreshIdentityEvents(); return;
+            if (sequence == ResultSequence) {
+                if (raw.RefreshCurrent(manager.Bodies, manager.BodyCount, sequence, manager.SourceFrameId, manager.SourceTimestampUs))
+                    RefreshSample();
+                return;
             }
-            // 无区域模式也需要版本隔离，防止重新配置前的晚到结果被当成当前观测。
-            if (!manager.TryCopyRegionAssignments(regionIndices, out long currentRevision) || currentRevision != revision) return;
             if (!raw.Observe(manager.Bodies, manager.BodyCount, sequence, manager.SourceFrameId, manager.SourceTimestampUs, true)) return;
-            acceptedSequence = sequence;
-            resultRate.Observe(manager.SourceFrameId);
+            RefreshSample();
+            resultRate.Observe(SourceFrameId);
             RefreshIdentityEvents(); ResultUpdated?.Invoke(sequence);
         }
         private int[] regionIndices = Array.Empty<int>();

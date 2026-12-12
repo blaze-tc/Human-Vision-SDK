@@ -167,6 +167,27 @@ int RuntimeController::Copy(int64_t time,HV_CanonicalBodyV1* bodies,uint32_t cap
     const auto snapshot=session_->Copy(time,*stats);if(capacity<snapshot.count)return HV_ERR_INVALID_ARGUMENT;
     std::copy_n(snapshot.bodies.begin(),snapshot.count,bodies);*written=snapshot.count;return 0;
 }
+int RuntimeController::CopyPair(int64_t time,HV_CanonicalBodyV1* raw,HV_CanonicalBodyV1* sampled,
+                                uint32_t capacity,RuntimePair* pair) {
+    if(!pair||pair->size<sizeof(*pair)||pair->version!=1||time<=0||!raw||!sampled||
+       raw==sampled||capacity<HV_MAX_PEOPLE)return HV_ERR_INVALID_ARGUMENT;
+    BodySnapshot bodies,sample;
+    FrameEnvelope identity;
+    HV_RuntimeStatsV1 stats{};
+    HV_RuntimeStatsV3 progress{};
+    {
+        HV0_LOCK(lock,mutex_,"lock.controller_copy");
+        if(!session_||!admission_)return HV_CONTROL_NO_DATA;
+        sample=session_->Copy(time,stats,&bodies,&identity,&progress.runtime);
+        FillStatsLocked(&progress);
+    }
+    if(stats.body_sequence&&stats.source_timestamp_us==0)return HV_CONTROL_NO_DATA;
+    std::copy_n(bodies.bodies.begin(),bodies.count,raw);
+    std::copy_n(sample.bodies.begin(),sample.count,sampled);
+    *pair={sizeof(*pair),1,bodies.count,sample.count,identity.source_id,identity.generation,
+           identity.config_epoch,stats,progress};
+    return HV_CONTROL_OK;
+}
 int RuntimeController::Submit(const HV_VideoFrame* frame) {
     if(!frame)return HV_ERR_INVALID_ARGUMENT;std::lock_guard<std::mutex> lock(mutex_);
     if(!session_||!admission_)return HV_ERR_NOT_INITIALIZED;
@@ -202,10 +223,15 @@ int RuntimeController::Capabilities(HV_RuntimeCapabilitiesV1* out) {
 }
 int RuntimeController::Stats(HV_RuntimeStatsV3* out) {
     if(!out||out->struct_size<sizeof(*out)||out->api_version!=3)return HV_ERR_INVALID_ARGUMENT;
-    HV0_LOCK(lock,mutex_,"lock.controller_stats");*out={};out->struct_size=sizeof(*out);out->api_version=3;
+    HV0_LOCK(lock,mutex_,"lock.controller_stats");*out={};
+    if(session_)out->runtime=session_->StatsV2();
+    FillStatsLocked(out);
+    return 0;
+}
+void RuntimeController::FillStatsLocked(HV_RuntimeStatsV3* out) {
+    out->struct_size=sizeof(*out);out->api_version=3;
     out->state=VisibleState();out->config_epoch=epoch_;out->runtime_errors=runtime_errors_+(session_?session_->ErrorCount():0);out->journal_overruns=journal_overruns_;
     out->capability_level=session_?(source_?HV_CAPABILITY_INDEPENDENT_PIPELINE:HV_CAPABILITY_ASYNC_PROCESSING):0;
-    if(session_)out->runtime=session_->StatsV2();
     if(source_){const auto s=source_->Progress();out->source_id=source_->Config().source_id;
         out->generation=s.generation;out->frame_id=s.frame_id;out->native_input_frames=s.frames;
         out->input_errors=s.errors;out->clock_offset_us=s.clock.offset_us;out->clock_uncertainty_us=s.clock.uncertainty_us;
@@ -216,7 +242,6 @@ int RuntimeController::Stats(HV_RuntimeStatsV3* out) {
             else if(input_state==HV_INPUT_FAILED||input_state==HV_INPUT_STOPPED)out->state=HV_CONTROL_ERROR;
             else if(input_state==HV_INPUT_OPENING)out->state=HV_CONTROL_STARTING;}}
     else if(session_)out->frame_id=static_cast<uint64_t>(std::max<int64_t>(0,out->runtime.source_frame_id));
-    return 0;
 }
 int RuntimeController::SourceProgress(HV_RuntimeSourceProgressV1* out) {
     if(!out||out->struct_size<sizeof(*out)||out->api_version!=1)return HV_ERR_INVALID_ARGUMENT;

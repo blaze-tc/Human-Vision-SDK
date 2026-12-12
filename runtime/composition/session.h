@@ -33,7 +33,9 @@ public:
  bool Submit(const HV_VideoFrame&,std::string& error);
  bool Submit(const HV_VideoFrame&,const FrameEnvelope&,std::string& error);
  bool SetRegions(const HV_Rect*,uint32_t count,int64_t revision,std::string& error);
- BodySnapshot Copy(int64_t sample_time,HV_RuntimeStatsV1& stats);
+ BodySnapshot Copy(int64_t sample_time,HV_RuntimeStatsV1& stats,
+                   BodySnapshot* raw=nullptr,FrameEnvelope* identity=nullptr,
+                   HV_RuntimeStatsV2* metrics=nullptr);
  HV_RuntimeStatsV2 StatsV2();
  ObservationRead ReadObservations(uint64_t cursor,ObservationEntry* output,uint32_t capacity) const {
   return journal_->ReadAfter(cursor,output,capacity);
@@ -52,6 +54,7 @@ public:
  void SetGpuSourceLeaseActive(bool active) noexcept;
  bool UsesGpuRoute() const noexcept {return profile_&&profile_->gpu_route;}
 private:
+ HV_RuntimeStatsV2 StatsV2Locked();
  void Run();
  void Notify() noexcept;
  static void CompletionReady(void* context) {static_cast<RuntimeSession*>(context)->Notify();}
@@ -79,6 +82,7 @@ private:
  int64_t revision_=0,body_sequence_=0,hand_sequence_=0;
  uint64_t gpu_completion_rejections_=0;
  bool regions_pending_=false;
+ bool external_clock_=false;
  bool prepared_images_enabled_=false;
  FrameEnvelope active_envelope_;
  std::shared_ptr<ObservationJournal> journal_;

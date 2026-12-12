@@ -6,6 +6,23 @@
 #include <functional>
 
 namespace humanvision::runtime {
+// Optional SDK-internal tail after the complete V1 table. The public V1 prefix
+// and every existing handle, copy and journal layout remain unchanged.
+struct RuntimePair {
+    uint32_t size,version,raw_count,sampled_count;
+    uint64_t source_id,generation,config_epoch;
+    HV_RuntimeStatsV1 stats;
+    HV_RuntimeStatsV3 progress;
+};
+using CopyPairFn=int32_t (HV_CALL *)(HV_RuntimeControllerHandle,int64_t,HV_CanonicalBodyV1*,
+                                    HV_CanonicalBodyV1*,uint32_t,RuntimePair*);
+struct RuntimePairTable {
+    HV_RuntimeControlApiV1 prefix;
+    CopyPairFn copy_pair;
+};
+static_assert(offsetof(RuntimePairTable,copy_pair)==sizeof(HV_RuntimeControlApiV1));
+static_assert(offsetof(RuntimePair,stats)==40);
+static_assert(offsetof(RuntimePair,progress)==40+sizeof(HV_RuntimeStatsV1));
 struct OwnedRuntimeConfig {
     std::string root,profile;
     int capacity=1;
@@ -22,6 +39,7 @@ public:
     int Request(Operation,uint64_t*,const OwnedRuntimeConfig* config=nullptr,const OwnedSourceConfig* source=nullptr);
     bool IsRetired() const noexcept {return retired_.load(std::memory_order_acquire);}
     int Copy(int64_t,HV_CanonicalBodyV1*,uint32_t,uint32_t*,HV_RuntimeStatsV1*);
+    int CopyPair(int64_t,HV_CanonicalBodyV1*,HV_CanonicalBodyV1*,uint32_t,RuntimePair*);
     int Submit(const HV_VideoFrame*);
     int SetRegions(const HV_Rect*,uint32_t,int64_t);
     int RequestStatus(uint64_t,HV_RuntimeRequestStatusV1*);
@@ -36,6 +54,7 @@ public:
     int SourceProgress(HV_RuntimeSourceProgressV1*);
     int AttachLive(const HV_RuntimeLiveConfigV1*,HV_RuntimeLiveBindingV1*);
 private:
+    void FillStatsLocked(HV_RuntimeStatsV3*);
     struct Command {Operation operation;uint64_t id;OwnedRuntimeConfig config;OwnedSourceConfig source;};
     explicit RuntimeController(OwnedRuntimeConfig,SessionFactory);
     void Run();

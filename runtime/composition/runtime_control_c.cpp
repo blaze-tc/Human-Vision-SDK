@@ -3,9 +3,16 @@
 #include <cstddef>
 #include <cstring>
 using humanvision::runtime::RuntimeController;
+using humanvision::runtime::RuntimePair;
+using humanvision::runtime::RuntimePairTable;
 namespace {
 RuntimeController* Controller(HV_RuntimeControllerHandle h){return reinterpret_cast<RuntimeController*>(h);}
 template<class F> int32_t Guard(F f) noexcept {try{return f();}catch(...){return HV_ERR_INTERNAL;}}
+int32_t HV_CALL CopyPair(HV_RuntimeControllerHandle h,int64_t time,HV_CanonicalBodyV1* raw,
+                         HV_CanonicalBodyV1* sampled,uint32_t capacity,RuntimePair* pair) {
+    if(!h)return HV_ERR_INVALID_ARGUMENT;
+    return Guard([&]{return Controller(h)->CopyPair(time,raw,sampled,capacity,pair);});
+}
 void Message(char* out,uint32_t capacity,const std::string& text) {
     if(out&&capacity){const auto n=std::min(size_t(capacity-1),text.size());std::memcpy(out,text.data(),n);out[n]=0;}
 }
@@ -84,8 +91,10 @@ extern "C" int32_t HV_CALL HV_QueryRuntimeControlApiV1(uint32_t version,HV_Runti
     // request the appended cancellation member without moving older offsets.
     constexpr uint32_t prefix_size=offsetof(HV_RuntimeControlApiV1,CancelSnapshot);
     if(!out||version!=1||out->struct_size<prefix_size||out->api_version!=1)return HV_ERR_INVALID_ARGUMENT;
-    const auto bytes=std::min<uint32_t>(out->struct_size,sizeof(*out));
+    const auto bytes=out->struct_size>=sizeof(RuntimePairTable)?uint32_t(sizeof(RuntimePairTable)):
+                     std::min<uint32_t>(out->struct_size,sizeof(*out));
     const HV_RuntimeControlApiV1 api{bytes,1,Create,Start,Source,Pause,Resume,Stop,Reconfigure,Close,Release,Copy,Status,
         Capabilities,Stats,Observations,Submit,Regions,Diagnostics,Preview,Snapshot,CopySnapshot,CancelSnapshot,SourceProgress,AttachLive};
-    std::memcpy(out,&api,bytes);return 0;
+    const RuntimePairTable extended{api,CopyPair};
+    std::memcpy(out,&extended,bytes);return 0;
 }

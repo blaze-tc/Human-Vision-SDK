@@ -27,8 +27,9 @@ namespace HumanVision
         private static readonly int JointBytes = Marshal.SizeOf<CanonicalJointNative>();
         private static readonly int BodyBytes = HeaderBytes + 32 * JointBytes;
         public int MaxBodies => _config.MaxBodies;
-        public HumanVisionBody[] Bodies { get; } = AllocateBodies();
-        internal HumanVisionBody[] SampledBodies { get; } = AllocateBodies();
+        public HumanVisionBody[] Bodies { get; private set; } = AllocateBodies();
+        internal HumanVisionBody[] SampledBodies { get; private set; } = AllocateBodies();
+        private HumanVisionBody[] _nextBodies = AllocateBodies(), _nextSampled = AllocateBodies();
         internal int SampledCount { get; private set; }
         public int BodyCount { get; private set; }
         public long ResultSequence => _native.BodySequence;
@@ -122,7 +123,7 @@ namespace HumanVision
         {
             _config = config.Clone(); _config.Profile = profileId; _config.Validate();
             if (HeaderBytes != 72 || JointBytes != 48) throw new InvalidOperationException("Unsupported canonical ABI layout.");
-            _buffer = Marshal.AllocHGlobal(BodyBytes * 8);
+            _buffer = Marshal.AllocHGlobal(BodyBytes * 8 * 2);
             try {
                 if (_config.ExecutionPolicy != HumanVisionExecutionPolicy.CompatibleUnityInput) _control = new HumanVisionRuntimeControl(_config);
                 else { _handle = Create(_config); if (UsesGpuFrames) _gpuBridge = new HumanVisionAndroidGpuFrameBridge(_handle); }
@@ -197,28 +198,64 @@ namespace HumanVision
                 if (!string.IsNullOrEmpty(initializationError)) throw new InvalidOperationException(initializationError);
                 return false;
             }
-            long previous = _native.BodySequence;
-            var previousStats = _native;
-            _native.Size = (uint)Marshal.SizeOf<RuntimeStatsNative>(); _native.Version = RuntimeBindings.Version;
-            uint count;
-            if (_control != null) { if (_control.Copy(0, _buffer, 8, out count, ref _native) != 0) return false; }
-            else Check(RuntimeBindings.HV_RuntimeCopy(_handle, 0, _buffer, 8, out count, ref _native), "raw snapshot");
-            if (_control != null && _native.BodySequence > 0) {
-                // 切区会保留旧序号。新修订还未发布时，不为已失效的快照追读日志。
-                if (_identity.Size == 0 && _native.BodySequence == previous) { _native = previousStats; return false; }
-                if (!_control.TryGetCanonicalIdentity(_native.Frame, _native.BodySequence, out var identity)) { _native = previousStats; return false; }
-                _identity = identity;
+            long sampleTime = UsesGpuFrames ? (long)(Time.realtimeSinceStartupAsDouble * 1000000) : RuntimeBindings.HV_RuntimeClockUs();
+            if (sampleTime < 0) throw new InvalidOperationException("Invalid runtime monotonic sample clock.");
+            var sampleBuffer = IntPtr.Add(_buffer, 8 * BodyBytes);
+            RuntimeStatsNative next;
+            RuntimeObservationHeaderNative identity = default;
+            RuntimeStatsV3Native progress = default;
+            uint count, sampled;
+            bool paired = _control != null && _control.SupportsPairedCopy && sampleTime > 0;
+            if (paired) {
+                if (!_control.TryCopyPair(sampleTime, _buffer, sampleBuffer, out var pair)) return false;
+                next = pair.Stats;
+                progress = pair.Progress;
+                count = pair.RawCount; sampled = pair.SampledCount;
+                if (next.BodySequence > 0) identity = new RuntimeObservationHeaderNative {
+                    Size = (uint)Marshal.SizeOf<RuntimeObservationHeaderNative>(), Version = 1,
+                    SourceId = pair.SourceId, Generation = pair.Generation, ConfigEpoch = pair.ConfigEpoch,
+                    FrameId = next.Frame, RegionRevision = next.Revision, BodyCount = count,
+                    BodySequence = next.BodySequence, HandSequence = next.HandSequence
+                };
+            } else {
+                // 旧插件只能分两次读。期间若有发布，下帧重取，不在 Unity 主线程自旋。
+                next = new RuntimeStatsNative { Size = (uint)Marshal.SizeOf<RuntimeStatsNative>(), Version = RuntimeBindings.Version };
+                if (!ReadSnapshot(0, _buffer, out count, ref next)) return false;
+                if (_control != null && next.BodySequence > 0) {
+                    if (_identity.Size == 0 && next.BodySequence == _native.BodySequence) return false;
+                    if (!_control.TryGetCanonicalIdentity(next.Frame, next.BodySequence, out identity)) return false;
+                    if (identity.RegionRevision != next.Revision) return false;
+                }
+                var basis = next;
+                if (!ReadSnapshot(sampleTime, sampleBuffer, out sampled, ref basis) ||
+                    basis.BodySequence != next.BodySequence || basis.HandSequence != next.HandSequence ||
+                    basis.Frame != next.Frame || basis.Timestamp != next.Timestamp || basis.Revision != next.Revision) return false;
             }
-            bool changed = previous != _native.BodySequence || _lastHand != _native.HandSequence;
-            BodyCount = (int)count; CopyBodies(Bodies, BodyCount, true); _lastHand = _native.HandSequence;
-            var sampledStats = _native;
-            // CPU observations use native steady-clock microseconds. GPU keeps its existing sampling route.
-            long sampleTimeUs = UsesGpuFrames ? (long)(Time.realtimeSinceStartupAsDouble * 1000000) : RuntimeBindings.HV_RuntimeClockUs();
-            if (!UsesGpuFrames && sampleTimeUs < 0) throw new InvalidOperationException("Invalid runtime monotonic sample clock.");
-            if (_control != null) _control.Copy(sampleTimeUs, _buffer, 8, out count, ref sampledStats);
-            else Check(RuntimeBindings.HV_RuntimeCopy(_handle, sampleTimeUs, _buffer, 8, out count, ref sampledStats), "sampled snapshot");
-            SampledCount = (int)count; CopyBodies(SampledBodies, SampledCount, false);
-            RefreshStatsCore(frame);
+            if (count > MaxBodies || sampled > MaxBodies || next.Revision != _native.Revision ||
+                next.BodySequence < _native.BodySequence || (next.BodySequence > 0 && next.Timestamp <= 0)) return false;
+            RuntimeStatsV2Native metrics;
+            long submitted;
+            if (paired) {
+                // 原生层已在读取骨骼的同一临界区取得统计。再次查询可能跨到下一次发布。
+                metrics = progress.Runtime;
+                submitted = SubmittedCount(in progress);
+            } else if (!ReadStats(out metrics, out submitted)) return false;
+            if (next.BodySequence > 0 && metrics.PublicationTimestampUs > 0 && metrics.SourceFrameId != next.Frame) return false;
+            if (UsesIndependentInput && next.BodySequence > 0) {
+                var current = paired ? progress : _control.LastStats;
+                if (current.State != 2 || current.SourceId != identity.SourceId || current.Generation != identity.Generation ||
+                    current.ConfigEpoch != identity.ConfigEpoch) return false;
+            }
+            bool changed = next.BodySequence != _native.BodySequence || next.HandSequence != _lastHand;
+            // 转换和检查都在备用数组中完成。异常或拒收不会改写上一份可见结果。
+            if (!CopyBodies(_buffer, _nextBodies, (int)count, in next, true) ||
+                !CopyBodies(sampleBuffer, _nextSampled, (int)sampled, in next, false)) return false;
+            var swap = Bodies; Bodies = _nextBodies; _nextBodies = swap;
+            swap = SampledBodies; SampledBodies = _nextSampled; _nextSampled = swap;
+            BodyCount = (int)count; SampledCount = (int)sampled;
+            for (int i = 0; i < BodyCount; ++i) _regions[i] = Bodies[i].RegionIndex;
+            _native = next; _identity = identity; _lastHand = next.HandSequence;
+            CommitStats(frame, in metrics, submitted);
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             if (_control != null && _identity.BodySequence > 0)
                 Stage0Diagnostics.Mark(12, 0, _identity.SourceId, _identity.Generation, _identity.FrameId,
@@ -226,15 +263,21 @@ namespace HumanVision
 #endif
             return changed;
         }
-        private unsafe void CopyBodies(HumanVisionBody[] target, int count, bool assignments)
+        private bool ReadSnapshot(long time, IntPtr buffer, out uint count, ref RuntimeStatsNative stats)
+        {
+            if (_control != null) return _control.Copy(time, buffer, 8, out count, ref stats) == RuntimeControlBindings.Ok;
+            Check(RuntimeBindings.HV_RuntimeCopy(_handle, time, buffer, 8, out count, ref stats), "runtime snapshot");
+            return true;
+        }
+        private static unsafe bool CopyBodies(IntPtr buffer, HumanVisionBody[] target, int count, in RuntimeStatsNative basis, bool raw)
         {
             for (int i = 0; i < count; i++) {
-                byte* address = (byte*)_buffer + i * BodyBytes;
+                byte* address = (byte*)buffer + i * BodyBytes;
                 var header = *(CanonicalHeaderNative*)address; var body = target[i];
+                if (header.Revision != basis.Revision || (raw && (header.Frame != basis.Frame || header.Timestamp != basis.Timestamp))) return false;
                 body.StableTrackId = header.TrackId; body.TrackId = checked((int)header.TrackId);
                 body.ObservationTimestampUs = header.Timestamp; body.RegionIndex = header.Region;
                 body.BoundingBoxPixels = new Rect(header.Box.X, header.Box.Y, header.Box.Width, header.Box.Height); body.DetectionConfidence = header.Confidence;
-                if (assignments) _regions[i] = header.Region;
                 for (int j = 0; j < 32; j++) {
                     var point = *(CanonicalJointNative*)(address + HeaderBytes + j * JointBytes);
                     var position = new HumanVisionJoint(new Vector2(point.X, point.Y), new Vector2(point.NX, point.NY), point.Confidence, point.Valid != 0, point.Derived != 0);
@@ -243,6 +286,7 @@ namespace HumanVision
                 for (int j = 0; j < LegacyMap.Length; j++) body.Joints[j] = body.CanonicalJoints[LegacyMap[j]].Position;
                 for (int j = 0; j < HandMap.Length; j++) body.HandJoints[j] = body.CanonicalJoints[HandMap[j]].Position;
             }
+            return true;
         }
         public void SetRegions(Rect[] regions, long revision)
         {
@@ -275,20 +319,34 @@ namespace HumanVision
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             using var traceRefresh = new Stage0Diagnostics.Scope(3);
 #endif
-            long submitted = _submitted;
+            if (!ReadStats(out var metrics, out long submitted)) return false;
+            if (_native.BodySequence > 0 && _native.Timestamp > 0 && metrics.PublicationTimestampUs > 0 &&
+                metrics.SourceFrameId != _native.Frame) return false;
+            CommitStats(frame, in metrics, submitted);
+            return true;
+        }
+        private long SubmittedCount(in RuntimeStatsV3Native stats) => !UsesIndependentInput ? _submitted :
+            stats.NativeInputFrames > (ulong)long.MaxValue ? long.MaxValue : (long)stats.NativeInputFrames;
+        private bool ReadStats(out RuntimeStatsV2Native metrics, out long submitted)
+        {
+            metrics = default;
+            submitted = _submitted;
             if (_control != null) {
                 if (!_control.TryGetStats(out var stats)) return false;
-                _nativeV2 = stats.Runtime;
-                if (UsesIndependentInput) submitted = stats.NativeInputFrames > (ulong)long.MaxValue ? long.MaxValue : (long)stats.NativeInputFrames;
-            } else
-            {
-                _nativeV2.Size = (uint)Marshal.SizeOf<RuntimeStatsV2Native>(); _nativeV2.Version = 2;
-                Check(RuntimeBindings.HV_RuntimeGetStatsV2(_handle, ref _nativeV2), "V2 runtime stats");
+                metrics = stats.Runtime;
+                submitted = SubmittedCount(in stats);
+            } else {
+                metrics.Size = (uint)Marshal.SizeOf<RuntimeStatsV2Native>(); metrics.Version = 2;
+                Check(RuntimeBindings.HV_RuntimeGetStatsV2(_handle, ref metrics), "V2 runtime stats");
             }
+            return true;
+        }
+        private void CommitStats(int? frame, in RuntimeStatsV2Native metrics, long submitted)
+        {
+            _nativeV2 = metrics;
             Stats = new HumanVisionStats(0, _native.BodyFps, _native.PreprocessMs, _native.InferenceMs, _native.PostprocessMs,
                 _native.PreprocessMs + _native.InferenceMs + _native.PostprocessMs, submitted, _native.BodySequence, _native.Dropped);
             if (_control == null || _control.LastStats.State == 2) _refreshedFrame = frame;
-            return true;
         }
         public void ReconfigureMaxBodies(int maxBodies)
         {

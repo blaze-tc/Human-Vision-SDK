@@ -214,6 +214,68 @@ bool WaitBodyPublication(RuntimeSession& session,uint64_t cursor,ObservationEntr
 }
 }
 
+TEST(RuntimeSession, DuplicateFrameDoesNotAdvanceBody) {
+ RuntimeSession session;std::string error;
+ ASSERT_TRUE(session.Start(HV_TEST_PROJECT_ROOT,"cpu",1,error))<<error;
+ auto pixels=humanvision::test::ReadBytes(HV_TEST_RAW_IMAGE_PATH);
+ const auto start=HV_RuntimeClockUs()-1000000;
+ auto send=[&](int id,int step){
+  auto frame=humanvision::test::MakeBgrFrame(pixels,218,346,id,start+step*100000);
+  return session.Submit(frame,error);
+ };
+ auto entry=std::make_unique<ObservationEntry>();
+ uint64_t cursor=0;
+ for(int i=0;i<2;++i){
+  ASSERT_TRUE(send(42+i,i))<<error;
+  ASSERT_TRUE(WaitBodyPublication(session,cursor,*entry))<<session.LastError();
+  cursor=entry->sequence;
+  EXPECT_EQ(entry->body_sequence,i+1);
+  EXPECT_EQ(session.StatsV2().fresh_observation_frames,uint64_t(i+1));
+ }
+ HV_RuntimeStatsV1 before{},after{};
+ auto accepted=session.Copy(0,before);
+ ASSERT_EQ(accepted.count,1u);
+ ASSERT_TRUE(send(43,2))<<error;
+ const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+ do {
+  session.Copy(0,after);
+  if(after.body_sequence!=before.body_sequence || !session.LastError().empty())break;
+  std::this_thread::sleep_for(std::chrono::milliseconds(2));
+ } while(std::chrono::steady_clock::now()<deadline);
+ EXPECT_NE(session.LastError().find("duplicate"),std::string::npos);
+ auto actual=session.Copy(0,after);
+ EXPECT_EQ(after.body_sequence,before.body_sequence);
+ EXPECT_EQ(after.source_timestamp_us,before.source_timestamp_us);
+ EXPECT_EQ(actual.bodies[0].observation_timestamp_us,accepted.bodies[0].observation_timestamp_us);
+ EXPECT_EQ(session.StatsV2().fresh_observation_frames,2u);
+ ASSERT_TRUE(send(44,3))<<error;
+ ASSERT_TRUE(WaitBodyPublication(session,cursor,*entry))<<session.LastError();
+ EXPECT_EQ(entry->envelope.frame_id,44);
+ EXPECT_EQ(entry->body_sequence,3);
+ EXPECT_EQ(session.StatsV2().fresh_observation_frames,3u);
+ EXPECT_TRUE(session.LastError().empty());
+}
+
+TEST(RuntimeSession, ExternalClockAllowsFirstFrameZeroWithoutInventingLocalAge) {
+ RuntimeSession session;std::string error;
+ ASSERT_TRUE(session.Start(HV_TEST_PROJECT_ROOT,"cpu",1,error))<<error;
+ auto pixels=humanvision::test::ReadBytes(HV_TEST_RAW_IMAGE_PATH);
+ auto frame=humanvision::test::MakeBgrFrame(pixels,218,346,0,1000000);
+ FrameEnvelope envelope;
+ envelope.source_timestamp={frame.timestamp_us,71,FrameClockDomain::kMediaPresentation,FrameTimeSource::kPresentation,true};
+ ASSERT_TRUE(session.Submit(frame,envelope,error))<<error;
+ auto entry=std::make_unique<ObservationEntry>();
+ ASSERT_TRUE(WaitBodyPublication(session,0,*entry))<<session.LastError();
+ EXPECT_EQ(entry->envelope.frame_id,0);
+ EXPECT_EQ(entry->envelope.source_timestamp.microseconds,1000000);
+ EXPECT_EQ(entry->body_sequence,1);
+ const auto stats=session.StatsV2();
+ EXPECT_EQ(stats.fresh_observation_frames,1u);
+ EXPECT_EQ(stats.capture_timestamp_us,0);
+ EXPECT_GT(stats.publication_timestamp_us,0);
+ EXPECT_NE(session.Diagnostics().find("external clock"),std::string::npos);
+}
+
 TEST(RuntimeSession, SamplingDoesNotIncrementFresh) {
  RuntimeSession session;std::string error;
  ASSERT_TRUE(session.Start(HV_TEST_PROJECT_ROOT,"cpu",1,error))<<error;

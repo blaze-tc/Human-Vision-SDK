@@ -46,11 +46,12 @@ public:
                  std::int64_t capture_us, std::int64_t published_us,
                  std::int64_t pose_frame_id = -1, float pose_total_ms = 0.0F,
                  bool detector_keyframe = false, std::uint32_t posed_people = 0,
-                 bool clock_domain_prevalidated = false);
+                 bool clock_domain_prevalidated = false, bool external_clock = false);
     void Sample(std::int64_t frame_id, std::int64_t sampled_us = 0);
     // A new admitted source generation may restart frame IDs. Preserve totals
     // and rate history, but compare identity only within the current epoch.
     void BeginSourceEpoch();
+    void InvalidateCurrent();
     HV_RuntimeStatsV2 Snapshot(std::int64_t now_us = 0,
         std::uint32_t provenance = HV_CAPTURE_PROVENANCE_UNKNOWN) const;
 private:
@@ -69,7 +70,8 @@ private:
     std::array<std::int64_t,kWindow> publication_times_{};
     std::array<std::int64_t,kWindow> sample_times_{};
     std::size_t sample_next_ = 0, sample_count_ = 0;
-    std::int64_t last_frame_ = 0, last_capture_ = 0;
+    std::size_t publication_next_ = 0, publication_count_ = 0;
+    std::int64_t last_frame_ = -1, last_capture_ = 0;
     std::int64_t first_publication_ = 0, last_sample_ = 0, first_sample_ = 0;
 };
 

@@ -25,6 +25,10 @@ namespace HumanVision
     {
         private readonly HumanVisionSdkConfiguration configuration;
         private readonly HumanVisionBody[] slots;
+        private readonly HumanVisionBody[] owned;
+        internal long Sequence => sequence;
+        internal long FrameId => known ? frameId : -1;
+        internal long Timestamp => timestamp;
         private bool known;
         private long sequence, frameId, timestamp;
         /// <summary>验证并复制设置；后续修改草稿不会改变本查询器。</summary>
@@ -32,20 +36,57 @@ namespace HumanVision
         {
             if (settings == null) throw new ArgumentNullException(nameof(settings));
             settings.Validate(); configuration = settings.Clone(); slots = new HumanVisionBody[settings.MaxBodies];
+            owned = new HumanVisionBody[slots.Length];
+            for (int i = 0; i < owned.Length; ++i) owned[i] = new HumanVisionBody();
         }
         /// <summary>接收新原始观测。provenanceValid 表示来源与当前输入一致；空结果也是有效观测。</summary>
         public bool Observe(HumanVisionBody[] bodies, int count, long resultSequence, long sourceFrameId, long sourceTimestampUs, bool provenanceValid)
         {
             if (!provenanceValid || sourceTimestampUs < 0 || sourceFrameId < 0 || resultSequence <= sequence ||
                 count < 0 || count > (bodies?.Length ?? 0)) return false;
-            Array.Clear(slots, 0, slots.Length);
             known = true; sequence = resultSequence; frameId = sourceFrameId; timestamp = sourceTimestampUs;
+            CopySlots(bodies, count);
+            return true;
+        }
+        // 手部独立完成时允许补充同一帧的数据，但不延长身体时效或产生新动作。
+        internal bool RefreshCurrent(HumanVisionBody[] bodies, int count, long resultSequence, long sourceFrameId, long sourceTimestampUs)
+        {
+            if (!known || resultSequence != sequence || sourceFrameId != frameId || sourceTimestampUs != timestamp ||
+                count < 0 || count > (bodies?.Length ?? 0)) return false;
+            int occupied = 0, seen = 0;
+            for (int i = 0; i < slots.Length; ++i) if (slots[i] != null) ++occupied;
+            if (count != occupied) return false;
+            for (int i = 0; i < count; ++i) {
+                var body = bodies[i];
+                if (body == null || body.RegionIndex < 0 || body.RegionIndex >= slots.Length) return false;
+                int index = body.RegionIndex;
+                if ((seen & (1 << index)) != 0 || slots[index] == null || slots[index].StableTrackId != body.StableTrackId ||
+                    slots[index].ObservationTimestampUs != body.ObservationTimestampUs) return false;
+                seen |= 1 << index;
+            }
+            CopySlots(bodies, count);
+            return true;
+        }
+        private void CopySlots(HumanVisionBody[] bodies, int count)
+        {
+            Array.Clear(slots, 0, slots.Length);
             for (int i = 0; i < count; i++) {
                 var body = bodies[i];
                 if (body != null && body.StableTrackId > 0 && body.RegionIndex >= 0 &&
-                    body.RegionIndex < slots.Length && slots[body.RegionIndex] == null) slots[body.RegionIndex] = body;
+                    body.RegionIndex < slots.Length && slots[body.RegionIndex] == null) {
+                    var copy = owned[body.RegionIndex];
+                    copy.TrackId = body.TrackId;
+                    copy.StableTrackId = body.StableTrackId;
+                    copy.RegionIndex = body.RegionIndex;
+                    copy.ObservationTimestampUs = body.ObservationTimestampUs;
+                    copy.BoundingBoxPixels = body.BoundingBoxPixels;
+                    copy.DetectionConfidence = body.DetectionConfidence;
+                    Array.Copy(body.Joints, copy.Joints, copy.Joints.Length);
+                    Array.Copy(body.HandJoints, copy.HandJoints, copy.HandJoints.Length);
+                    Array.Copy(body.CanonicalJoints, copy.CanonicalJoints, copy.CanonicalJoints.Length);
+                    slots[body.RegionIndex] = copy;
+                }
             }
-            return true;
         }
         /// <summary>输入变化、区域版本变化或停止后，立即清除当前身份和占用。</summary>
         public void Clear() { Array.Clear(slots, 0, slots.Length); known = false; sequence = 0; frameId = -1; timestamp = 0; }
