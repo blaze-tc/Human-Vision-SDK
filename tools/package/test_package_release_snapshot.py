@@ -76,7 +76,9 @@ class SnapshotGuards(unittest.TestCase):
         (source / 'release-preview4-authority.json').write_text('{}\n')
         with patch.object(packaging, 'validate_snapshot', return_value={}), \
                 patch.object(packaging.subprocess, 'check_output', return_value='fixed-head\n'):
-            packaging.build(root, root / 'release', {'baseline_external_asset_guids': []})
+            packaging.build(root, root / 'release', {'baseline_external_asset_guids': []}, unsigned_local=True)
+            proof = json.loads((root/'release/source-snapshot.json').read_text())
+            self.assertEqual(proof['upm_signing']['mode'], 'unsigned-local-only')
         expected = {
             'com.blazetc.humanvision-0.4.0-preview.4.tgz',
             'com.blazetc.humanvision.input-0.1.0-preview.2.tgz',
@@ -89,6 +91,36 @@ class SnapshotGuards(unittest.TestCase):
         for line in sums:
             digest, name = line.split('  ')
             self.assertEqual(digest, sha256((root / 'release' / name).read_bytes()))
+
+    def test_prepare_builds_exact_signing_directories_without_archives(self):
+        root = self.split_fixture()
+        for name in PACKAGES:
+            (root/'upm'/name/'package.json').write_text(json.dumps({'name': name, 'version': '1.0.0'}))
+        out = root/'sign-input'
+        with patch.object(packaging, 'validate_snapshot', return_value={'result':'PASS'}) as validate:
+            packaging.prepare_signing(root, out, {})
+            validate.assert_called_once_with(root, {})
+            with self.assertRaises(FileExistsError):
+                packaging.prepare_signing(root, out, {})
+        self.assertEqual(set(p.name for p in out.iterdir()), set(PACKAGES) | {'.git'})
+        for name in PACKAGES:
+            expected = file_hashes(root/'upm'/name)
+            expected['package.json'] = sha256((json.dumps({'name':name, 'version':'1.0.0'}, indent=2)+'\n').encode())
+            self.assertEqual(file_hashes(out/name), expected)
+
+    def test_second_signature_failure_does_not_publish_partial_release(self):
+        root = self.split_fixture()
+        out = root/'release'
+        def sign(target, *args):
+            if target.name.startswith(PACKAGES[1]+'-'):
+                raise ValueError('Input signing failed')
+            target.write_bytes(b'incomplete test archive')
+        with patch.object(packaging, 'validate_snapshot', return_value={}), \
+                patch.object(packaging.signed_upm, 'publish', side_effect=sign), \
+                self.assertRaisesRegex(ValueError, 'Input signing failed'):
+            packaging.build(root, out, {'baseline_external_asset_guids': []}, organization='123')
+        self.assertFalse(out.exists())
+        self.assertFalse(list(root.glob('.snapshot-*')))
 
     def test_mutable_manifest_cannot_admit_changed_source(self):
         (self.root / 'source.cs').write_bytes(b'reviewed')

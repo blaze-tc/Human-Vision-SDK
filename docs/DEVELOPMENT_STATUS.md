@@ -1,3 +1,43 @@
+## 2026-12-13 · Runtime Prefab Acceptance 复测与正式 UPM 签名
+
+- 在 `codex/rk3588-sdk-integration` 继续验证 `5e3bc74` 的 SDK 0.4.3-integration.7 和 Input 0.1.3-integration.7。未修改稳定 main，未发布 GitHub。见 [实测与逐轮解释](PerformanceReport.md#unity-项目和安装验收)、[待办](OptimizationTasks.md)、[签名发布步骤](maintenance/RELEASE_GUIDE.md)。
+- Unity 6000.7.0f1 在原项目以 Package Manager 完成导入后，先运行验收场景做三个档位的顺序对照。原 Build And Run 生成 1 个 APK 并覆盖安装，包名 `com.yuexinhuyu.HumanVisionSDKTest`，原输出位置已恢复。PlayerSettings、质量和图形配置保持不变，场景 GUID 不变，路径随样例 .6 → .7 调整。构建记录为 `Succeeded` 495 秒。APK 与手机哈希相同，Gradle、APK 证书签名、归档对齐与 14 个 64 位库 16 KB 对齐通过，65 个模型及插件文件核验一致。
+- 一加 LE2120 通过性能面板三档 ABBA 加高档独立 ABBA，完整 16 轮。编辑器追加反向三档，共 12 轮。手机低、中、高有效结果分别 −1.0%、+32.1%、+25.9%。中高档显示 P99 仍在约 33.6 ms。11 段主测试切换最大呈现间隔 1.70–3.13 秒，对应 Stopping。高档独立复测有效结果平均 +39.0%，受热状态及顺序影响。未修改 SDK 默认算法，不作为业务游戏、精度、长稳或 RK3588 签收。
+- SDK 和 Input 通过 Unity Editor 的 `Client.Pack` 三参数 API 以已确认的 yuexinhuyu-unity 组织签名。工程短名签名被拒绝，使用 Unity Cloud 数字组织编号成功。初次演练识别外层 Git 提交号污染和 package.json 重排问题，已隔离打包源目录，校验原文件摘要后统一清单排版并同步内部摘要，再签名。签名和时间戳通过 OS 信任链及 RFC 3161 绑定验证。只允许匹配组织、发布通道、包身份、归档摘要及审核文件集合的两包成套输出。旧的本地打包器要求显式 `--unsigned-local`。
+- 在 `E:/UnityProject/Human-Vision-SDK-Test` 使用 `Client.AddAndRemove` 成套替换为 `pose7/signed7-final` 中的两份 tarball。实际 Unity PackageInfo 两项均由 `ERR_ATTESTATION_NOT_FOUND` 变为 `Signature is ok`，错误数为 0，组织已核对。播放、退出后复核保持有效，包安全策略、其他依赖、场景列表未改变。SDK 671 和 Input 150 个文件逐字节核对，内部索引 313 + 68，运行数据 57，Sample 55，8 个缩放角，缺失脚本 0。留存 `signed-live.png` 和 `runs/results12.png`。签名前构建的单个 APK 与签名版的程序、模型、资源相同。本次未测试 CI 服务账号的在线签名权限。
+- 先复现缺失签名模块、未提供待签目录、旧入口缺少门槛与索引摘要错误。真实 Unity 测试包中修改时间戳可通过单独 SignedCms 检查，增加时间戳校验后被拒绝。旧导出器测试原先混入当前版清单、旧版依赖和错误的 Sample 目录，现按其历史版本和 Settings 资源构造独立样本。最终 63 项打包测试和 9 项导出测试通过。实际签名双包正向、错组织、缺凭证、缺签名、篡改内容和时间戳、第二包失败不留下半套产物均已覆盖。正式版 0.4.2 仅作只读来源核对及待签目录演练，771 个文件通过，未重发。
+
+以下命令在研发检出目录执行。原始结果与本机辅助脚本留存于项目 .codex 内。回放采集时先用设备包名和已验 APK 哈希核对，使用界面启动测量，切换时间按独立系统日志对齐。测试签名样本需要本机缓存，组织编号从已验证回执读取。
+
+```powershell
+$main = 'E:/Project/Human Vision SDK'
+$lab = "$main/.codex/rk3588-integration"
+$p7 = "$lab/pose7"
+Set-Location "$lab/sdk"
+$env:TEMP = "$lab/tmp"
+$env:TMP = $env:TEMP
+$env:HV_ANDROID_NDK = 'D:/Developer/6000.7.0f1/Editor/Data/PlaybackEngines/AndroidPlayer/NDK'
+$env:HV_UPM_SIGNED_TEST_PACKAGE = "$main/.codex/rk3588-stage0/UPM/npm/packages.unity.com/com.unity.package-manager.metadata-2021.3/0.0.199/package.tgz"
+$env:HV_UPM_TEST_INPUT_DIR = "$p7/signing-input"
+$env:HV_UPM_TEST_SIGNED_DIR = "$p7/signed7-final"
+$env:HV_UNITY_ORGANIZATION_ID = (Get-Content "$p7/signed7-final/candidate.json" -Raw | ConvertFrom-Json).organization_signatures.PSObject.Properties.Value[0].organization
+py -3 -B tools/package/package_release_snapshot.py --source-root "$main" --authority "$main/tools/package/release-042-authority.json" --verify-only
+py -3 -B tools/package/package_release_snapshot.py --source-root "$main" --authority "$main/tools/package/release-042-authority.json" --prepare-signing --output "$p7/stable-release-signing-042-final"
+py -3 -B -m unittest discover -s tools/package -p 'test_*.py'
+py -3 -B -m unittest discover -s tests/reference -p test_sdk_export_authority.py
+py -3 -B tools/maintenance/check_architecture_boundaries.py
+py -3 -B tools/maintenance/generate_component_catalog.py --check
+py -3 -B tools/test/verify_upm_git_newlines.py
+py -3 -B "$p7/receipt-final.py"
+py -3 -B "$p7/installed-signed7-final.py"
+py -3 -B tools/benchmark/summarize_pose_reports.py "$p7/editor-data" "$p7/editor-summary.json"
+py -3 -B tools/benchmark/summarize_pose_reports.py "$p7/editor-reverse" "$p7/editor-reverse-summary.json"
+py -3 -B tools/benchmark/summarize_pose_reports.py "$p7/phone-data" "$p7/phone-summary.json"
+py -3 -B tools/benchmark/summarize_pose_reports.py "$p7/phone-high" "$p7/phone-high-summary.json"
+py -3 -B "$p7/summarize_present.py" phone-data sf7
+py -3 -B "$p7/summarize_present.py" phone-high sfHigh
+```
+
 ## 2026-12-13 骨骼专项 · 单次安装对照与端侧筛选
 
 研发候选 `5e3bc74`，仅限内部测试。稳定 main 未改。详细结论见 [性能报告](PerformanceReport.md)，当前状态见 [任务清单](OptimizationTasks.md)。调用方式、公开 V1 ABI 与原有默认值保留。新增实验开关、分段指标、预先布置的性能面板及自动多档采集。所有本轮归档、样本、离线测试与报告原始数据都在 `.codex/rk3588-integration/pose7`。研究权重未随包分发。
@@ -42,7 +82,7 @@ py -3 -B compile_report.py
 
 - 60 个图全部执行并校验哈希。首版回放未按 profile 频率间隔提交，第二帧被限速。修正测试端等待，保持 SDK 调度不变。另以 `--warm 8 --repeats 4` 分别传 `--backends cpu` 和 `--backends directml` 测量最小 50 ms 间隔。固定 180 ms 测量三档四轮结果摘要一致，CPU 与 DirectML 高档未稳定改善。
 - 实机 Android 14 LE2120，NDK 28.2.13676358，`hv_mobile_ncnn_probe` 每组预热 10 次，`screen_on.py` 亮屏每组实测 48 次，ABBA 各档两两交错。中档 140.37 → 122.83 ms，高档 279.67 → 231.99 ms，低档 87.31 → 87.11 ms。另用相同画面 72 次输出对照膝踝，未验证真实精度。`pose_device_replay RuntimeData frames.rgb 110` 亮屏对照实际 CPU C ABI，四组各预热 8 次、测量 16 次，整体变化 +0.83% 与 −0.61%。临时探针与输入已从手机清理，记录在 pose7。
-- 仅在实际工程 Human-Vision-SDK-Test 中通过 UPM 安装 .7 配套本地归档。manifest、lock、包缓存 68+313 个文件、模型 57 个文件、示例 55 个文件、8 个缩放角与唯一构建场景已在磁盘核验。UPM 服务已完成解析，Unity 编辑器停在 Missing Signature，尚待本机用户处理。已从已安装包将数据与示例放入 Assets，保留正式模型安装与 Sample.Import 的编辑器复核。不得将文件校验报告成 Play Mode、APK、游戏提升或 RK3588 验收。下一步用原 Player Settings 和 Build And Run，包名 `com.yuexinhuyu.HumanVisionSDKTest`，一次安装完成多组采集。
+- 当时 .7 本地归档停在签名提示，后续已完成发布签名、正式导入复核和真机测试，见本文首节。
 
 ## 2026-12-13 阶段 6 · Unity 6.7、Android 运行数据及骨骼相机
 

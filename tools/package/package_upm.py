@@ -18,6 +18,8 @@ def main():
     parser.add_argument('package', type=Path, nargs='?', default=OUTPUT / ('HumanVisionSDK-' + VERSION + '.unitypackage'))
     parser.add_argument('--source-root', type=Path, default=ROOT)
     parser.add_argument('--dest', type=Path, default=DEST)
+    parser.add_argument('--unsigned-local', required=True, action='store_true',
+                        help='Local development only. Use package_release_snapshot.py for signed release archives.')
     args = parser.parse_args()
     dest = args.dest
     # Snapshot authority before writing, including when dest is the source UPM.

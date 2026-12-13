@@ -63,8 +63,13 @@ class SdkExportAuthorityTests(unittest.TestCase):
             data = (ROOT / 'upm/com.blazetc.humanvision/Editor' / name).read_bytes()
             sdk('Editor/' + name, data)
             put('unity/HumanVisionDemo/Assets/HumanVision/Editor/' + name, b'// stale canonical validator\n')
-        for relative in ('Editor/HumanVisionModelInstaller.cs', 'Editor/HumanVision.Editor.asmdef', 'README.md', 'package.json'):
+        for relative in ('Editor/HumanVisionModelInstaller.cs', 'Editor/HumanVision.Editor.asmdef', 'README.md'):
             sdk(relative, (ROOT / 'upm/com.blazetc.humanvision' / relative).read_bytes())
+        # Keep this legacy exporter fixture independent of the current product version.
+        descriptor = json.loads((ROOT / 'upm/com.blazetc.humanvision/package.json').read_bytes())
+        descriptor['version'] = live.VERSION
+        descriptor['dependencies']['com.blazetc.humanvision.input'] = '0.1.0-preview.1'
+        sdk('package.json', json.dumps(descriptor).encode())
         sdk('UPM_INSTALLATION.md', b'reviewed explicit input + SDK installation\n')
         sdk('.gitattributes', b'* -text\n')
         sdk('Runtime/HumanVision.Runtime.asmdef', b'{"name":"HumanVision.Runtime"}\n')
@@ -72,8 +77,8 @@ class SdkExportAuthorityTests(unittest.TestCase):
         sdk('Runtime/Demo/Input/SharedSettingsPanel.prefab', b'reviewed shared prefab\n')
         (self.sdk / 'Runtime/Demo/Input.meta').write_bytes(
             b'fileFormatVersion: 2\nguid: 13131313131313131313131313131313\nfolderAsset: yes\nDefaultImporter:\n  externalObjects: {}\n')
-        for name in ('Camera', 'Video', 'Rtsp'):
-            sdk('Samples~/UnifiedInput/HumanVision' + name + 'Demo.unity', (name + ' reviewed scene\n').encode())
+        for ext in ('unity', 'prefab', 'asset'):
+            sdk('Samples~/Settings/HumanVisionSettingsDemo.' + ext, ('reviewed ' + ext + '\n').encode())
         sdk('RuntimeData/profiles/cpu.json', b'{"profile":"reviewed-cpu"}\n')
         sdk('RuntimeData/modelpacks/example/body.onnx', b'exact admitted test model fixture')
         index = {'version': live.VERSION, 'files': [
@@ -121,8 +126,10 @@ class SdkExportAuthorityTests(unittest.TestCase):
             with self.subTest(relative=relative):
                 self.assertEqual(entries.get('Assets/StreamingAssets/HumanVision/Runtime/' + relative.removeprefix('RuntimeData/'), {}).get('asset'), self.expected[relative])
         self.assertEqual(entries['Assets/Plugins/Android/arm64-v8a/libhumanvision.so']['asset'], self.expected['Runtime/Plugins/Android/arm64-v8a/libhumanvision.so'])
-        for name in ('Camera', 'Video', 'Rtsp'):
-            self.assertIn('Assets/HumanVision/Samples/UnifiedInput/HumanVision' + name + 'Demo.unity', entries)
+        for ext in ('unity', 'prefab', 'asset'):
+            relative = 'Samples~/Settings/HumanVisionSettingsDemo.' + ext
+            path = 'Assets/HumanVision/Samples/Settings/HumanVisionSettingsDemo.' + ext
+            self.assertEqual(entries[path]['asset'], self.expected[relative])
         manifest = json.loads((self.output / 'asset-sha256.json').read_text())
         self.assertEqual(manifest, {name: hashlib.sha256(item['asset']).hexdigest() for name, item in entries.items()})
         self.assertEqual((self.output / 'README.md').read_bytes(), self.expected['README.md'])
@@ -133,7 +140,7 @@ class SdkExportAuthorityTests(unittest.TestCase):
     def test_upm_roundtrip_retains_exact_authority_and_dependency(self):
         package = self.export()
         with patch.object(upm, 'ROOT', self.root), patch.object(upm, 'DEST', self.dest), \
-                patch.object(sys, 'argv', ['package_upm.py', str(package)]), contextlib.redirect_stdout(io.StringIO()):
+                patch.object(sys, 'argv', ['package_upm.py', '--unsigned-local', str(package)]), contextlib.redirect_stdout(io.StringIO()):
             upm.main()
         for relative, data in self.expected.items():
             with self.subTest(relative=relative):
@@ -161,7 +168,7 @@ class SdkExportAuthorityTests(unittest.TestCase):
         self.assertEqual(entries.get('Assets/HumanVision/Demo/Input', {}).get('asset.meta'),
                          (self.sdk / 'Runtime/Demo/Input.meta').read_bytes())
         with patch.object(upm, 'ROOT', self.root), patch.object(upm, 'DEST', self.dest), \
-                patch.object(sys, 'argv', ['package_upm.py', str(package)]), contextlib.redirect_stdout(io.StringIO()):
+                patch.object(sys, 'argv', ['package_upm.py', '--unsigned-local', str(package)]), contextlib.redirect_stdout(io.StringIO()):
             upm.main()
         self.assertEqual((self.dest / 'Runtime/Demo/Input.meta').read_bytes(),
                          (self.sdk / 'Runtime/Demo/Input.meta').read_bytes())
@@ -205,7 +212,7 @@ class SdkExportAuthorityTests(unittest.TestCase):
                     info.size = len(data)
                     archive.addfile(info, io.BytesIO(data))
         with patch.object(upm, 'ROOT', self.root), patch.object(upm, 'DEST', self.dest), \
-                patch.object(sys, 'argv', ['package_upm.py', str(package)]), contextlib.redirect_stdout(io.StringIO()):
+                patch.object(sys, 'argv', ['package_upm.py', '--unsigned-local', str(package)]), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(ValueError, 'admitted SDK authority'):
                 upm.main()
         self.assertFalse(self.dest.exists())

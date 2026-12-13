@@ -1,3 +1,47 @@
+# Unity 6.7 起的 UPM 发布签名
+
+SDK 和 Input 都需要来自同一个已确认的发布组织。正式入口是 `tools/package/package_release_snapshot.py`。下方历版命令仅记录历史流程，今后打包须增加此处的签名参数，已发布的版本、校验值与标签保持原样。
+
+## 发布前准备
+
+1. 在 [Unity Cloud](https://cloud.unity.com) 为本次发布确认组织，复制 Organization ID。不要填公司简称、作者、项目 ID 或 Android 包名。SDK 与 Input 一起递增版本，同步改 SDK 对 Input 的精确依赖，完成新版本的源码清单审查。禁止直接重签并覆盖已发布的同名文件。
+2. 使用 PowerShell 7、Python 3.13 和项目 Android NDK，在隔离目录执行。下例的 `$src` 是待发行源目录，`$authority` 是该版本审核后的清单路径，`$work` 是本次全新输出目录。先执行源码核对。它不等于签名验收。
+3. CI 使用 [Unity 官方 UPM CLI](https://docs.unity.com/en-us/engine/6000.7/manual/packages-list/upm-signature-lp/upm-command-line/upm-cli-install)，由服务账号提供 Package Manager Package Signer 权限。仅由 CI 密钥库设置 `UPM_SERVICE_ACCOUNT_KEY_ID` 和 `UPM_SERVICE_ACCOUNT_KEY_SECRET`，勿写进仓库、日志或聊天。下例从环境获取数字组织 ID，`$cli` 指向官方命令行程序。
+
+```powershell
+$pack = 'tools/package/package_release_snapshot.py'
+$org = $env:HV_UNITY_ORGANIZATION_ID
+py -3 -B $pack --source-root $src --authority $authority --verify-only
+if ($LASTEXITCODE) { throw '源码审查失败' }
+py -3 -B $pack --source-root $src --authority $authority --output "$work/release" --organization-id $org --upm-cli $cli
+if ($LASTEXITCODE) { throw '签名或发行检查失败' }
+```
+
+## 由已登录的 Unity Editor 签名
+
+没有 CI 服务账号时可按 [Client.Pack 官方文档](https://docs.unity.com/en-us/engine/6000.7/manual/packages-list/upm-signature-lp/upm-sign-api) 使用已加入目标组织的账号。仅执行上文的源码检查，再执行下方两步，中间由 Editor 签名。
+
+```powershell
+py -3 -B $pack --source-root $src --authority $authority --prepare-signing --output "$work/input"
+if ($LASTEXITCODE) { throw '签名输入准备失败' }
+```
+
+保留输入目录外层由脚本创建的空 Git 仓库边界，它阻止打包器把外层检出的远端与提交号误写进包。只向 Unity 传入两个子目录，边界不会进入归档。脚本先核对每个源文件的哈希，按 Unity 的双空格缩进与 LF 规则生成 `package.json`，同步更新 `asset-sha256.json` 中的这一项。此后禁止再次修改内容。
+
+新建空目录 `$work/signed`。在 Unity 6.7 Editor 依次使用 `UnityEditor.PackageManager.Client.Pack(packageFolder, targetFolder, ownerOrgId)`，将 `packageFolder` 分别设为 `$work/input/com.blazetc.humanvision.input` 和 `$work/input/com.blazetc.humanvision`，目标设为 `$work/signed`，第三个参数使用同一个组织 ID 字符串。每次等待 `PackRequest.IsCompleted` 且 `Status == StatusCode.Success`。发现错误立即停止。禁止手工修改压缩包或删减 `Samples~`、`RuntimeData~` 等内容。
+
+```powershell
+py -3 -B $pack --source-root $src --authority $authority --organization-id $org --signed-upm-dir "$work/signed" --output "$work/release"
+if ($LASTEXITCODE) { throw '签名或发行检查失败' }
+```
+
+## 发行检查
+
+- 两包全部核验通过才生成最终目录。校验 Unity 签名、证书链、所含 RFC 3161 时间戳、归档摘要、包名与版本、签名组织和所有文件字节。无法确认组织、格式未知、签名不可信或文件集合不同都会停止。按实签样本核对 `ownerOrgId`、`ownerOrgName` 和 `publishingChannel`。使用真实两包做正向和错组织反向验证。Unity 官方注册表包只能验证通用签名路径。
+- 对照 `source-snapshot.json` 中的 `upm_signing.mode == "signed"`、两份签名记录及最终 `SHA256SUMS.txt`。离线 `.unitypackage`、Git 标签和 APK 签名是独立交付项。开发用 `--unsigned-local` 会明确标记为本地用途。旧的 `package_input.py`、`package_upm.py` 只接受显式本地导出。禁止把这类归档送入对外发布。
+- 在默认安全策略的实际工程，先导入签好的 Input，再导入签好的 SDK。检查 Package Manager 的签名、签名组织、实际版本、两包缺签警告、依赖锁和 Console。验证模型、插件、导入 Sample、Play Mode 和构建。签名不能追溯改变已安装的旧包，需要切换到新签名归档。
+- 根据 [Unity 包安全设置](https://docs.unity.com/en-us/engine/6000.7/manual/packages-list/upm-signature-lp/upm-pkg-sec-settings)，外部组织签名仍可能触发信任提示或被项目拒绝。不要降低安全阈值。单独记录签名是否有效和目标工程是否信任该组织。其他插件的警告单独处理。
+
 # v0.4.2 正式版
 
 SDK 0.4.2 和 Input 0.1.2 使用同一标签 `v0.4.2`。发布复用现场验收 AAR 中的 Android Input SO，保留现有 Windows 和公开 Android SDK 核心库。公共 Android SDK 使用 RKNN-OFF，完整 RKNN-ON 资源按版本作本地交付。[变更与验证范围](../../upm/com.blazetc.humanvision/Documentation/reports/2026-11-30-v042-release.md)

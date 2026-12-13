@@ -11,6 +11,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[2] / 'upm/com.blazetc.humanvision.input')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--unsigned-local', required=True, action='store_true',
+                        help='Local development only. Use package_release_snapshot.py for signed release archives.')
     args = parser.parse_args()
     errors = check(args.root)
     if errors:

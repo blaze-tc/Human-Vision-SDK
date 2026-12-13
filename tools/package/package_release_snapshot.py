@@ -1,6 +1,6 @@
-"""Build reproducible release archives from a pinned, reviewed two-package snapshot.
+"""Build a signed release from a pinned, reviewed two-package snapshot.
 
-No build directories, downloads, canonical fallbacks or Unity mutations are used.
+The signed archives include timestamps. No canonical fallback or Unity project mutation is allowed.
 Run --verify-only first; output directories are immutable and must not exist.
 """
 import argparse
@@ -14,6 +14,9 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
+
+import signed_upm
 
 from package_live_sdk import metadata, offline_path, offline_bytes, offline_meta
 
@@ -422,7 +425,50 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
 
-def build(root, output, authority, authority_path=None):
+def upm_payload(root, name):
+    package = root / 'upm' / name
+    return unity_runtime_payload({'package/' + rel: (package / rel).read_bytes() for rel in file_hashes(package)})
+
+
+def prepare_signing(root, output, authority):
+    """Materialize the same two trees used by CI for the Editor Client.Pack API."""
+    if output.exists():
+        raise FileExistsError(output)
+    validation = validate_snapshot(root, authority)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.prepare-') as stage:
+        sources = Path(stage) / 'sources'
+        sources.mkdir()
+        signed_upm.isolate(sources)
+        for name in PACKAGES:
+            signed_upm.prepare(sources / name, signed_upm.signing_payload(upm_payload(root, name)))
+        if output.exists():
+            raise FileExistsError(output)
+        sources.rename(output)
+    return {'validation': validation, 'signing_input': str(output), 'packages': list(PACKAGES)}
+
+
+def build(root, output, authority, authority_path=None, *, organization=None, signed_dir=None,
+          unsigned_local=False, upm_cli='upm'):
+    if unsigned_local:
+        if organization is not None or signed_dir is not None or upm_cli != 'upm':
+            raise ValueError('Local unsigned snapshots cannot be combined with signing options')
+    else:
+        signed_upm.check_organization(organization)
+    if output.exists():
+        raise FileExistsError('Use a fresh immutable output directory: ' + str(output))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Publish only once both archives have passed the signer, digest and byte checks.
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.snapshot-') as stage:
+        staging = Path(stage) / 'verified'
+        result = _build(root, staging, authority, authority_path, organization, signed_dir, upm_cli)
+        if output.exists():
+            raise FileExistsError(output)
+        staging.rename(output)
+        return result
+
+
+def _build(root, output, authority, authority_path, organization, signed_dir, upm_cli):
     validation = validate_snapshot(root, authority)
     partitions, translations = split_offline_assets(root)
     assets = {name: value for partition in partitions.values() for name, value in partition.items()}
@@ -436,13 +482,15 @@ def build(root, output, authority, authority_path=None):
         raise FileExistsError('Use a fresh immutable output directory: ' + str(output))
     output.mkdir(parents=True)
     generated = []
+    signatures = {}
     for name, version in zip(PACKAGES, (VERSION, INPUT_VERSION)):
-        package = root / 'upm' / name
-        files = {'package/' + rel: (package / rel).read_bytes() for rel in file_hashes(package)}
-        files = unity_runtime_payload(files)
+        files = upm_payload(root, name)
         path = output / (name + '-' + version + '.tgz')
-        write_tgz(path, files)
-        verify_tgz(path, files)
+        if organization is None:
+            write_tgz(path, files)
+            verify_tgz(path, files)
+        else:
+            signatures[name] = signed_upm.publish(path, files, organization, signed_dir, upm_cli)
         generated.append(path)
     unity_names = ('HumanVisionSDK-' + VERSION + '.unitypackage',
                    'HumanVisionInput-' + INPUT_VERSION + '.unitypackage')
@@ -459,8 +507,12 @@ def build(root, output, authority, authority_path=None):
     git_head = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
     provenance = {'schema_version': 1, 'source_commit': git_head, 'authority': authority,
                   'authority_sha256': sha256((authority_path or root / 'tools/package/release-preview4-authority.json').read_bytes()),
-                  'packaging_source_sha256': {name: sha256((root / 'tools/package' / name).read_bytes()) for name in
+                  'packaging_source_sha256': {name: sha256(Path(__file__).with_name(name).read_bytes()) for name in
                                              ('package_release_snapshot.py', 'package_live_sdk.py', 'check_input_package.py')},
+                  'upm_signing': {'mode': 'signed' if organization else 'unsigned-local-only',
+                                  'packages': signatures, 'tool_sha256': {
+                                      p: sha256(Path(__file__).with_name(p).read_bytes())
+                                      for p in ('signed_upm.py', 'verify_upm_cms.ps1')}},
                   'validation': validation, 'unity_layout_translation': translations,
                   'unity_import_order': list(reversed(unity_names)),
                   'unity_archive_partitions': {
@@ -479,9 +531,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-root', type=Path, default=ROOT)
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--verify-only', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--verify-only', action='store_true')
+    modes.add_argument('--prepare-signing', action='store_true', help='Stage exact input folders for Unity Editor Client.Pack')
+    modes.add_argument('--unsigned-local', action='store_true', help='Explicit offline development snapshot only. Do not distribute.')
     parser.add_argument('--authority', type=Path, help='Immutable reviewed release authority (versions and full source closure).')
+    parser.add_argument('--organization-id', help='Unity Cloud numeric organization ID for release signing')
+    parser.add_argument('--upm-cli', default='upm', help='Official Unity Package Manager CLI executable')
+    parser.add_argument('--signed-upm-dir', type=Path, help='Use and verify Editor-signed tarballs of the exact reviewed payloads')
     args = parser.parse_args()
+    if args.signed_upm_dir and args.upm_cli != 'upm':
+        parser.error('Choose Editor-signed tarballs or the Unity CLI')
+    if (args.verify_only or args.prepare_signing) and (args.signed_upm_dir or args.organization_id or args.upm_cli != 'upm'):
+        parser.error('Signing options only apply when building the final release')
     authority_path = args.authority or args.source_root / 'tools/package/release-preview4-authority.json'
     authority = read_json(authority_path)
     global VERSION, INPUT_VERSION
@@ -490,8 +552,12 @@ def main():
         result = validate_snapshot(args.source_root, authority)
     elif args.output is None:
         parser.error('--output is required unless --verify-only')
+    elif args.prepare_signing:
+        result = prepare_signing(args.source_root, args.output, authority)
     else:
-        result = build(args.source_root, args.output, authority, authority_path)
+        result = build(args.source_root, args.output, authority, authority_path,
+                       organization=args.organization_id, signed_dir=args.signed_upm_dir,
+                       unsigned_local=args.unsigned_local, upm_cli=args.upm_cli)
     print(json.dumps(result, indent=2))
 
 
