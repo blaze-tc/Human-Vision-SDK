@@ -56,8 +56,18 @@ void RuntimeSession::Stop(){
  std::string ignored;
  if(GpuSourceLeaseCoordinator::Instance().Owns(this))GpuSourceLeaseCoordinator::Instance().End(this,ignored);
 }
-bool RuntimeSession::Start(const std::filesystem::path& root,const std::string& profile,int capacity,std::string& error,
+bool RuntimeSession::Start(const std::filesystem::path& root,const std::string& requested,int capacity,std::string& error,
                            HV_QueryPluginV3Fn gpu_pipeline_query,GpuConsumerSource* gpu_test_source){
+ if(!lab_.Parse(requested)){error="Invalid benchmark selector";return false;}
+ const auto& profile=lab_.profile;
+ auto options=[&](std::string_view pipeline,std::string& text){
+  if(!lab_.Allowed(pipeline)){error="Benchmark incompatible with pipeline";return false;}
+  if(lab_.mode){
+   auto value=nlohmann::json::parse(profile_->json);
+   value["pose_benchmark_flags"]=lab_.mode;text=value.dump();
+  }
+  return true;
+ };
  if(detail::IsAndroidGpuProfile(profile)){
   if (!gpu_pipeline_query) gpu_pipeline_query=HV_QueryTopDownGpuPipelineV3;
   factory_=std::make_unique<BackendFactory>(std::vector<std::shared_ptr<const PluginModule>>{},false);
@@ -70,7 +80,10 @@ bool RuntimeSession::Start(const std::filesystem::path& root,const std::string& 
   if(!source){bridge_source_=std::make_unique<BridgeGpuConsumerSource>(gpu::UnityVulkanProducerBridge());source=bridge_source_.get();}
   if(!source||(!gpu_test_source&&!gpu::UnityVulkanProducerBridge())){error="Android Vulkan producer bridge unavailable";return false;}
   const auto asset_root=profile_->gpu_pack->root.u8string();
-  const auto config=detail::BuildGpuPipelineConfig(*profile_,asset_root.c_str());
+  auto config=detail::BuildGpuPipelineConfig(*profile_,asset_root.c_str());
+  std::string opt;
+  if(!options(profile_->gpu_pack->pipeline_id,opt))return false;
+  if(!opt.empty())config.options_utf8=opt.c_str();
   gpu_=std::make_unique<GpuRuntimeHost>(*source);
   services_.Configure(capacity,nullptr,0,0);
   stats_.struct_size=sizeof(stats_);stats_.api_version=HV_API_VERSION_040;
@@ -115,6 +128,9 @@ bool RuntimeSession::Start(const std::filesystem::path& root,const std::string& 
   // Keep a single RKNN context with the established three-core mask; private
   // input-memory and graph candidates remain independent of instance count.
 #endif
+  std::string opt;
+  if(!options(selection.pack->pipeline_id,opt))return false;
+  if(!opt.empty())config.options_utf8=opt.c_str();
   return host.Start(selection.plugin,config,factory_->Services(),error,nullptr,prepared_images_enabled_);
  };
  body_.SetCompletionNotifier(this,CompletionReady);
@@ -234,8 +250,12 @@ bool RuntimeSession::AcceptGpuObservation(const GpuRuntimeHost::Completion& comp
                    published_us,frame.source_frame_id,frame.inference_ms,
                    pipeline.detector_keyframe,pipeline.pose_person_count,true)){
   ++runtime_errors_;error_="GPU observation rejected during publication validation";return false;}
+ const auto tracking=completion.timing.Mark();
+ detail::pose_slice.begin=tracking;
  services_.Observe(assigned.frame,revision,false,assigned.region_indices.data(),
                    assigned.crop_track_ids.data());
+ pose_totals_.Observe(completion.timing,tracking,capture_steady_us,
+    envelope.submitted.domain==FrameClockDomain::kRuntimeMonotonic?envelope.submitted.microseconds:0);
  body_sequence_=frame.sequence;
  ++stats_.body_sequence;
  stats_.source_frame_id=frame.source_frame_id;stats_.source_timestamp_us=frame.source_timestamp_us;
@@ -278,7 +298,11 @@ void RuntimeSession::AcceptBodyObservation(const RuntimeHost::Completion& comple
  }
  const auto elapsed=frame.source_timestamp_us-stats_.source_timestamp_us;
  if(stats_.source_timestamp_us&&elapsed>0){float fps=1e6F/float(elapsed);stats_.body_fps=stats_.body_fps?stats_.body_fps*.8F+fps*.2F:fps;}
+ const auto tracking=completion.timing.Mark();
+ detail::pose_slice.begin=tracking;
  services_.Observe(assigned.frame,revision,true,assigned.region_indices.data());
+ pose_totals_.Observe(completion.timing,tracking,clock.domain==FrameClockDomain::kRuntimeMonotonic?frame.source_timestamp_us:0,
+    envelope.submitted.domain==FrameClockDomain::kRuntimeMonotonic?envelope.submitted.microseconds:0);
  ++stats_.body_sequence;
  stats_.source_frame_id=frame.source_frame_id;stats_.source_timestamp_us=frame.source_timestamp_us;
  stats_.preprocess_ms=frame.preprocess_ms;stats_.inference_ms=frame.inference_ms;stats_.postprocess_ms=frame.postprocess_ms;
@@ -374,6 +398,8 @@ std::string RuntimeSession::Diagnostics()const{
      <<"\nPose validation failures="<<pipeline.pose_validation_failures
      <<"\nInference instances="<<gpu_->WorkerCount()<<"\nActive inference instances="<<gpu_->ActiveWorkers()
      <<"\nGPU worker error="<<gpu_->LastError();
+  pose_totals_.Write(out,lab_.mode);
+ if(lab_.Monitor())out<<"\nPoseCalls="<<pipeline.detector_execution_count;
   if(!pool_fallback_.empty())out<<"\nInstance pool fallback="<<pool_fallback_;
   return out.str();
  }
@@ -391,6 +417,8 @@ std::string RuntimeSession::Diagnostics()const{
   <<"\nRender hold ms="<<sample.render_hold_ms<<"\nSample age ms="<<sample.sample_age_ms
   <<"\nSample state="<<state<<"\nDropped input frames="<<input_.dropped_frames()
   <<"\nDropped body frames="<<body_.DroppedFrames()<<"\nHands enabled="<<(profile_->hands_enabled?"true":"false");
+ pose_totals_.Write(out,lab_.mode);
+ if(lab_.Monitor())out<<"\nPoseCalls="<<pipeline.detector_execution_count;
  out<<"\nInference instances="<<body_.WorkerCount()<<"\nActive inference instances="<<body_.ActiveWorkers();
  if(!pool_fallback_.empty())out<<"\nInstance pool fallback="<<pool_fallback_;
  const std::string pipeline_id=profile_->body.plugin->api.plugin_id;

@@ -6,11 +6,33 @@
 #include "picosha2/picosha2.h"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <thread>
 
 namespace {
 using namespace humanvision::runtime;
+TEST(PoseLab, BenchSelectorsAreExplicitAndRouteSpecific) {
+ detail::PoseLab lab;
+ EXPECT_TRUE(lab.Parse("android-ncnn-vulkan#bench=5"));
+ EXPECT_EQ(lab.profile,"android-ncnn-vulkan");
+ EXPECT_TRUE(lab.Monitor());
+ EXPECT_TRUE(lab.Allowed("pipeline.yolo.pose"));
+ EXPECT_FALSE(lab.Allowed("pipeline.yolo.tensor"));
+ EXPECT_TRUE(lab.Parse("android-rknn-npu-quality-medium#bench=65"));
+ EXPECT_TRUE(lab.Allowed("pipeline.yolo.tensor"));
+ EXPECT_EQ(lab.CoreMask(),1);
+ EXPECT_FALSE(lab.Parse("p#bench=-1"));
+ EXPECT_FALSE(lab.Parse("p#bench=7"));
+ EXPECT_FALSE(lab.Parse("p#bench=511"));
+ EXPECT_FALSE(lab.Parse("p#bench=1a"));
+ EXPECT_TRUE(lab.Parse("windows-yolo-directml-high#bench=25"));
+ EXPECT_TRUE(lab.Allowed("pipeline.yolo.desktop"));
+ EXPECT_FALSE(lab.Allowed("pipeline.yolo.pose"));
+ EXPECT_TRUE(lab.Parse("auto"));
+ EXPECT_TRUE(lab.Allowed("pipeline.legacy"));
+ EXPECT_FALSE(lab.Monitor());
+}
 class YoloCpuCandidateSelection : public ::testing::Test {
 protected:
  const std::filesystem::path project=HV_TEST_PROJECT_ROOT;
@@ -94,8 +116,10 @@ TEST_F(YoloCpuCandidateSelection, PublicFourRetainsRealSevenCandidatesBeforeTrac
 }
 
 TEST_F(YoloCpuCandidateSelection, RuntimePublicFourCanSelectFourRearPeopleFromRealSeven) {
+ HV_CanonicalBodyV1 baseline[8]{};
+ for(const char* route:{"android-cpu-nohands","android-cpu-nohands#bench=25"}){
  const auto assets=runtime.u8string();
- HV_RuntimeConfigV1 config{sizeof(config),HV_API_VERSION_040,assets.c_str(),"android-cpu-nohands",4,0};
+ HV_RuntimeConfigV1 config{sizeof(config),HV_API_VERSION_040,assets.c_str(),route,4,0};
  HV_RuntimeHandle handle=nullptr;char error[1024]{};
  ASSERT_EQ(HV_RuntimeCreate(&config,&handle,error,sizeof(error)),HV_OK)<<error;
  struct Cleanup{HV_RuntimeHandle handle;~Cleanup(){HV_RuntimeDestroy(handle);}} cleanup{handle};
@@ -125,6 +149,13 @@ TEST_F(YoloCpuCandidateSelection, RuntimePublicFourCanSelectFourRearPeopleFromRe
   ASSERT_TRUE(left.valid);ASSERT_TRUE(right.valid);
   const float x=(left.x_px+right.x_px)*.5F/1024;
   EXPECT_GE(x,region.x);EXPECT_LE(x,region.x+region.width);
+  if(!std::strchr(route,'#'))baseline[i]=body;
+  else for(int j=0;j<32;++j){
+    EXPECT_EQ(body.joints[j].valid,baseline[i].joints[j].valid);
+    EXPECT_FLOAT_EQ(body.joints[j].x_px,baseline[i].joints[j].x_px);
+    EXPECT_FLOAT_EQ(body.joints[j].y_px,baseline[i].joints[j].y_px);
+  }
+ }
  }
 }
 

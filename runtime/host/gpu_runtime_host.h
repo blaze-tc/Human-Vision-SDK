@@ -1,4 +1,5 @@
 #pragma once
+#include "common/pose_lab.h"
 #include "host/backend_factory.h"
 #include "common/pipeline_diagnostics.h"
 #include "common/completion_mailbox.h"
@@ -53,6 +54,7 @@ public:
         PipelineDiagnostics diagnostics{};
         // Runtime monotonic source capture proof, distinct from Host admission.
         int64_t capture_steady_us = 0;
+        detail::PoseSlice timing{};
     };
     void SetCompletionNotifier(void* context, void (*notify)(void*)) { completions_.Configure(context,notify); }
     bool TryTakeCompletion(Completion& completion) { return completions_.TryTake(completion); }

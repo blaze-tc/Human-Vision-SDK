@@ -1,4 +1,5 @@
 #pragma once
+#include "common/pose_lab.h"
 #include "common/frame_rate_credit.h"
 #include "host/runtime_host.h"
 #include "host/profile_manager.h"
@@ -66,6 +67,8 @@ private:
  void AcceptHandObservation(const RuntimeHost::Completion&); // mutex_ held, coordinator only
  bool AcceptGpuObservation(const GpuRuntimeHost::Completion&); // mutex_ held, coordinator only
  void PublishObservation(ObservationKind,const FrameEnvelope&); // mutex_ held
+ detail::PoseLab lab_;
+ detail::PoseTotals pose_totals_;
  PluginRegistry registry_;
  std::shared_ptr<const RuntimeProfile> profile_;
  std::unique_ptr<BackendFactory> factory_;

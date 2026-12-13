@@ -141,7 +141,7 @@ namespace HumanVision
         {
             IntPtr root = Utf8(config.RuntimeRoot), profile = IntPtr.Zero;
             try {
-                profile = Utf8(config.Profile);
+                profile = Utf8(config.NativeProfile);
                 var native = new RuntimeConfigNative { Size = (uint)Marshal.SizeOf<RuntimeConfigNative>(), Version = RuntimeBindings.Version, Root = root, Profile = profile, People = config.MaxBodies };
                 var error = new StringBuilder(2048);
                 int result = RuntimeBindings.HV_RuntimeCreate(ref native, out var handle, error, 2048);

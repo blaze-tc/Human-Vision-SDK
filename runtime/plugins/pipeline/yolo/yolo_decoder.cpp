@@ -1,3 +1,4 @@
+#include "common/pose_lab.h"
 #include "plugins/pipeline/yolo/yolo_decoder.h"
 #include "common/finite_tensor.h"
 #include <algorithm>
@@ -77,6 +78,8 @@ Decoder::Decoder(int target,int height,bool cpu_letterbox):target_(target),heigh
 }
 bool Decoder::Decode(const HV_TensorViewV1* views,uint32_t view_count,const Geometry& g,
     int64_t timestamp,HV_BodyObservationV1* bodies,float* scores,uint32_t capacity,uint32_t& count) {
+    auto& timing=detail::pose_slice;
+    const auto start=timing.Mark();
     count=0;proposals_.clear();selected_.clear();Geometry expected{};
     if(!views||view_count!=2||!bodies||!scores||capacity<1||capacity>8||
        !(cpu_letterbox_?BuildLetterboxGeometry(g.source_width,g.source_height,target_,height_,expected):
@@ -113,18 +116,28 @@ bool Decoder::Decode(const HV_TensorViewV1* views,uint32_t view_count,const Geom
         }
         offset+=grid*grid_height;
     }
+    const auto suppression=timing.Mark();
     std::sort(proposals_.begin(),proposals_.end(),[](const auto& a,const auto& b){
         return a.score!=b.score?a.score>b.score:a.anchor<b.anchor;});
     for(auto p:proposals_){
         bool keep=true;for(const auto& q:selected_)if(IoU(p.box,q.box)>.45){keep=false;break;}
         if(keep)selected_.push_back(p);
     }
+    if(suppression)timing.nms=timing.Mark()-suppression;
     // Reference applies source clipping after NMS, then orders by source area.
     for(auto& p:selected_)for(int i=0;i<4;++i)p.box[i]=std::clamp(
         (p.box[i]-(i%2?g.top:g.left))/double(g.scale),0.,double((i%2?g.source_height:g.source_width)-1));
-    std::sort(selected_.begin(),selected_.end(),[](const auto& a,const auto& b){
+    const auto priority=[](const auto& a,const auto& b){
         const double aa=(a.box[2]-a.box[0])*(a.box[3]-a.box[1]),bb=(b.box[2]-b.box[0])*(b.box[3]-b.box[1]);
-        if(aa!=bb)return aa>bb;return a.score!=b.score?a.score>b.score:a.anchor<b.anchor;});
+        if(aa!=bb)return aa>bb;return a.score!=b.score?a.score>b.score:a.anchor<b.anchor;};
+    // Do not truncate before suppression or clipping. Invalid boxes cannot
+    // consume the limited prefix. Area, confidence and anchor form a total order.
+    if(timing.ordered&&selected_.size()>capacity){
+        auto valid=std::remove_if(selected_.begin(),selected_.end(),[](const auto& p){
+            return p.box[2]<=p.box[0]||p.box[3]<=p.box[1];});
+        selected_.erase(valid,selected_.end());
+        std::partial_sort(selected_.begin(),selected_.begin()+std::min<size_t>(capacity,selected_.size()),selected_.end(),priority);
+    }else std::sort(selected_.begin(),selected_.end(),priority);
     for(const auto& p:selected_){
         if(count==capacity)break;if(p.box[2]<=p.box[0]||p.box[3]<=p.box[1])continue;
         auto& body=bodies[count];body={};body.struct_size=sizeof(body);body.api_version=HV_PLUGIN_API_V1;
@@ -143,6 +156,7 @@ bool Decoder::Decode(const HV_TensorViewV1* views,uint32_t view_count,const Geom
         }
         ++count;
     }
+    if(start)timing.decode=timing.Mark()-start-timing.nms;
     return true;
 }
 }

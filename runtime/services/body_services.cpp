@@ -1,3 +1,4 @@
+#include "common/pose_lab.h"
 #include "services/body_services.h"
 #include <algorithm>
 #include <cmath>
@@ -117,8 +118,11 @@ void BodyServices::Observe(const HV_ObservationFrameV1& frame,int64_t revision,b
   auto& t=tracks_[slot];if(crop_track_ids)t.crop_track_id=crop_track_ids[obs[j]];const auto previous=t.raw;HV_CanonicalBodyV1 body{};body.struct_size=sizeof(body);body.api_version=HV_API_VERSION_040;body.track_id=previous.track_id;body.region_index=regions[j]>=0?regions[j]:slot;body.region_revision=revision_;body.source_frame_id=frame.source_frame_id;body.observation_timestamp_us=last_time_;body.lifecycle=++t.hits>=2?1:0;body.bbox_px=frame.bodies[obs[j]].bbox_px;body.confidence=frame.bodies[obs[j]].confidence;std::copy_n(frame.bodies[obs[j]].joints,32,body.joints);Derive(body);
   const float dt=float(last_time_-previous.observation_timestamp_us)/1e6F;
   if(previous.observation_timestamp_us&&dt>0&&dt<.5F){const auto a=previous.bbox_px,b=body.bbox_px;t.box_velocity={(b.x-a.x)/dt,(b.y-a.y)/dt,(b.width-a.width)/dt,(b.height-a.height)/dt};}
+  auto& timing=humanvision::runtime::detail::pose_slice;
+  const auto begin_filter=timing.Mark();
   auto filtered=body;
   for(int k=0;k<32;++k){auto& current=body.joints[k];auto& f=filtered.joints[k];if(!current.valid){t.vx[k]=t.vy[k]=0;continue;}if(previous.joints[k].valid&&dt>0&&dt<.5F){float vx=(current.x_px-previous.joints[k].x_px)/dt,vy=(current.y_px-previous.joints[k].y_px)/dt;t.vx[k]=.5F*t.vx[k]+.5F*vx;t.vy[k]=.5F*t.vy[k]+.5F*vy;float cutoff=2.F+.04F*std::sqrt(t.vx[k]*t.vx[k]+t.vy[k]*t.vy[k]);float alpha=1.F/(1.F+1.F/(6.2831853F*cutoff*dt));f.x_px=t.filtered.joints[k].x_px+alpha*(current.x_px-t.filtered.joints[k].x_px);f.y_px=t.filtered.joints[k].y_px+alpha*(current.y_px-t.filtered.joints[k].y_px);f.x_norm=f.x_px/frame.width;f.y_norm=f.y_px/frame.height;}}
+  if(begin_filter)timing.filter=std::max<int64_t>(timing.filter,0)+timing.Mark()-begin_filter;
   // Preserve independently observed hands; their own age controls validity.
   if(preserve_previous_hands)for(int k:{8,9,10,15,16,17})if(!body.joints[k].valid&&previous.joints[k].valid&&last_time_-previous.joints[k].observation_timestamp_us<=200000){body.joints[k]=previous.joints[k];filtered.joints[k]=previous.joints[k];}
   // Smooth ranking only, never the reported raw joint validity/confidence.

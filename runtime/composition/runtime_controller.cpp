@@ -100,9 +100,9 @@ bool RuntimeController::Start(std::string& error) {
     }
     std::unique_ptr<NativeSourceBinding> source;
     if(source_config.kind) {
-        source_config.requires_wide_analysis=detail::RequiresWideAnalysis(config.profile);
+        source_config.requires_wide_analysis=detail::RequiresWideAnalysis(detail::PoseLab::Base(config.profile));
         source=std::make_unique<NativeSourceBinding>();
-        if(!source->Open(source_config,detail::IsAndroidGpuProfile(config.profile),epoch,error))return false;
+        if(!source->Open(source_config,detail::IsAndroidGpuProfile(detail::PoseLab::Base(config.profile)),epoch,error))return false;
     }
     if(!source&&config.policy==HV_EXECUTION_INDEPENDENT_PREFERRED) {
         std::lock_guard<std::mutex> lock(mutex_);fallback_="No native source was selected; compatible Unity input remains active";

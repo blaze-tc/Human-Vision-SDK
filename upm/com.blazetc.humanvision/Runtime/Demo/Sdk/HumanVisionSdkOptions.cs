@@ -5,6 +5,14 @@ using UnityEngine;
 
 namespace HumanVision
 {
+    /// <summary>本地验收模式，互斥的精度和核心选项各选一项。默认关闭，后端不匹配时启动失败。</summary>
+    [Flags]
+    public enum HumanVisionEvaluationMode
+    {
+        Off = 0, Measure = 1, HalfStorage = 2, HalfArithmetic = 4, DirectPlanar = 8,
+        BoundedOrder = 16, AutoCore = 32, Core0 = 64, Core1 = 96, Core2 = 128, MultiCore = 160
+    }
+
     /// <summary>总控启动配置。配置是草稿；Configuration 和 ActiveConfiguration 均返回独立副本。</summary>
     [Serializable]
     public sealed class HumanVisionSdkOptions
@@ -32,6 +40,8 @@ namespace HumanVision
         /// <summary>可选运行资源根目录；留空时自动从已安装 RuntimeData 准备。</summary>
         [Tooltip("留空自动准备运行资源；开发时可指定已经验证的 Runtime 根目录。")]
         public string RuntimeRoot = "";
+        /// <summary>仅供本地对照。每次初始化显式传入，不写入预设或玩家存档。</summary>
+        [NonSerialized] public HumanVisionEvaluationMode EvaluationMode;
         /// <summary>默认初始化后打开输入；关闭可只准备 Runtime，然后手动配置输入。</summary>
         public bool OpenInputOnInitialize = true;
         /// <summary>Limit supported internal recognition transports to model size; public RTSP color/live output remains source-original.</summary>

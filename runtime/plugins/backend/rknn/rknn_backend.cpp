@@ -1,3 +1,4 @@
+#include "common/pose_lab.h"
 #include "plugins/backend/rknn/rknn_vendor_boundary.h"
 #include "../../../../native/diagnostics/stage0_trace.h"
 #include "plugins/backend/rknn/rknn_input_qualification.h"
@@ -40,7 +41,8 @@ bool ParseOptions(const char* text, Options& out, HV_ErrorBufferV1* error) {
                 out.library=value.get<std::string>();
                 if (out.library.empty() || out.library.find('\0')!=std::string::npos) throw std::invalid_argument("runtime_library must be nonempty");
             } else if (key=="core_mask") {
-                if (!value.is_number_integer() || (value!=1 && value!=2 && value!=4 && value!=7)) throw std::invalid_argument("core_mask must be 1, 2, 4 or 7");
+                if (value=="auto") {out.mask=0;continue;}
+                if (!value.is_number_integer() || (value!=1 && value!=2 && value!=4 && value!=7)) throw std::invalid_argument("core_mask must be auto, 1, 2, 4 or 7");
                 out.mask=value.get<uint32_t>();
             } else if (key=="input_layout") {
                 if (!value.is_string() || value!="nhwc") throw std::invalid_argument("input_layout must be nhwc");
@@ -212,6 +214,11 @@ HV_Result HV_CALL Run(void* value, const HV_TensorViewV1* input, uint32_t inputs
         started=Clock::now();const int run_status=s.vendor->Run(s.context);s.diagnostic.run_ms=Elapsed(started);
         if (run_status) { StageError(error,"run",run_status);return HV_ERR_INTERNAL; }
         started=Clock::now();const int get_status=s.vendor->OutputsGet(s.context,s.output_buffers.data(),uint32_t(s.output_buffers.size()));s.diagnostic.outputs_get_ms=Elapsed(started);
+        auto& timing=detail::pose_slice;
+        if(timing.begin){
+            timing.execute=int64_t(s.diagnostic.run_ms*1000.);
+            timing.transfer=int64_t(s.diagnostic.outputs_get_ms*1000.);
+        }
         if (get_status) { StageError(error,"outputs_get",get_status);return HV_ERR_INTERNAL; }
         s.borrowed=true;
         const char* invalid=nullptr;

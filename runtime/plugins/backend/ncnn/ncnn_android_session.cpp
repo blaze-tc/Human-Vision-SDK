@@ -1,3 +1,4 @@
+#include "common/pose_lab.h"
 #include "plugins/backend/ncnn/ncnn_android_session.h"
 #include "plugins/backend/ncnn/ncnn_input_delivery.h"
 #include "plugins/backend/ncnn/ncnn_execution_contract.h"
@@ -221,6 +222,10 @@ bool AndroidSession::ParseModel(const HV_GpuBackendConfigV1& config, std::string
         input["output_blobs"] = output.at("output_blobs");
         if (!ParseInputContract(input, contract_, error)) return false;
         if(!ValidateRawTensorBoundary(backend_options_,contract_,manifest.value("local_evaluation_only",false),error))return false;
+        lab_precision_=manifest.value("lab_internal_precision",0);
+        if(lab_precision_&&(!backend_options_.raw_tensor||(lab_precision_!=2&&lab_precision_!=4))){
+            error="Invalid lab precision";return false;
+        }
         if(backend_options_.raw_tensor)detector_role_=false;
         if (!backend_options_.raw_tensor && chosen->at("role").get<std::string>() == "detector" &&
             (contract_.width != 320 || contract_.height != 320 ||
@@ -317,7 +322,7 @@ bool AndroidSession::InitializeSlots(gpu::ConsumerImageSource& bridge, std::stri
                                 sizeof(float), 1, blob_allocator_);
         const int channels = (3 + contract_.output_elempack - 1) / contract_.output_elempack;
         const size_t elemsize = static_cast<size_t>(contract_.output_elempack) *
-            (contract_.output_type == HV_GPU_TENSOR_FP16 ? 2u : 4u);
+            (lab_precision_ || contract_.output_type == HV_GPU_TENSOR_FP16 ? 2u : 4u);
         slot->prepared_input.create(contract_.width, contract_.height, channels,
                                     elemsize, contract_.output_elempack, blob_allocator_);
         if (slot->imported_rgb.empty() || slot->normalized.empty() || slot->prepared_input.empty()) {
@@ -391,12 +396,12 @@ bool AndroidSession::Initialize(const HV_GpuBackendConfigV1& config,
     if (!info.support_VK_KHR_external_semaphore_fd()) {
         error = "Missing VK_KHR_external_semaphore_fd"; return false;
     }
-    if (contract_.output_type == HV_GPU_TENSOR_FP16) {
+    if (lab_precision_ || contract_.output_type == HV_GPU_TENSOR_FP16) {
         if (!info.support_fp16_packed()) { error = "Missing fp16 packed storage"; return false; }
         if (!info.support_fp16_storage() || !info.query16BitStorageFeatures().storageBuffer16BitAccess) {
             error = "Missing fp16 storageBuffer16BitAccess"; return false;
         }
-        if (!info.support_fp16_arithmetic() || !info.queryFloat16Int8Features().shaderFloat16) {
+        if (lab_precision_!=2 && (!info.support_fp16_arithmetic() || !info.queryFloat16Int8Features().shaderFloat16)) {
             error = "Missing fp16 shaderFloat16 arithmetic"; return false;
         }
     }
@@ -408,6 +413,10 @@ bool AndroidSession::Initialize(const HV_GpuBackendConfigV1& config,
     option_.use_fp16_packed = contract_.output_type == HV_GPU_TENSOR_FP16;
     option_.use_fp16_storage = contract_.output_type == HV_GPU_TENSOR_FP16;
     ApplyBackendOptions(option_, backend_options_);
+    if(lab_precision_){
+        option_.use_fp16_storage=option_.use_fp16_packed=true;
+        option_.use_fp16_arithmetic=lab_precision_==4;
+    }
     option_.use_packing_layout = backend_options_.raw_tensor ? backend_options_.use_packing_layout : contract_.output_elempack != 1;
     net_ = std::make_unique<ncnn::Net>();
     net_->opt = option_;
@@ -1094,12 +1103,12 @@ HV_Result AndroidSession::Run(const HV_GpuFrameRefV1& frame,
                                  contract_.pad_rgb.data(), error, contract_.crop_mode==InputContract::CropMode::Letterbox))
             return HV_ERR_INVALID_ARGUMENT;
         device_->convert_packing(slot.normalized, slot.prepared_input,
-            contract_.output_elempack, contract_.cast_type_to, *slot.compute, option_);
+            contract_.output_elempack, lab_precision_?2:contract_.cast_type_to, *slot.compute, option_);
         if (slot.prepared_input.empty() || slot.prepared_input.w != contract_.width ||
             slot.prepared_input.h != contract_.height ||
             slot.prepared_input.c != (3 + contract_.output_elempack - 1) / contract_.output_elempack ||
             slot.prepared_input.elempack != contract_.output_elempack ||
-            slot.prepared_input.elembits() != (contract_.output_type == HV_GPU_TENSOR_FP16 ? 16 : 32)) {
+            slot.prepared_input.elembits() != (lab_precision_ || contract_.output_type == HV_GPU_TENSOR_FP16 ? 16 : 32)) {
             error = "ncnn explicit FP16/packing conversion produced the wrong tensor";
             return HV_ERR_INTERNAL;
         }
@@ -1134,7 +1143,7 @@ HV_Result AndroidSession::Run(const HV_GpuFrameRefV1& frame,
                                  contract_.pad_rgb.data(), error, contract_.crop_mode==InputContract::CropMode::Letterbox))
             return HV_ERR_INVALID_ARGUMENT;
         device_->convert_packing(slot.normalized, slot.prepared_input,
-            contract_.output_elempack, contract_.cast_type_to, *slot.compute, option_);
+            contract_.output_elempack, lab_precision_?2:contract_.cast_type_to, *slot.compute, option_);
         if (slot.compute->submit_and_wait() != 0) {
             unproven = true;
             error = "ncnn repeated observation preprocessing failed"; return HV_ERR_INTERNAL;
@@ -1165,6 +1174,9 @@ HV_Result AndroidSession::Run(const HV_GpuFrameRefV1& frame,
         return HV_OK;
     }
 #endif
+    auto& slice=detail::pose_slice;
+    const auto extract_start=slice.Mark();
+    if(extract_start)slice.prep=extract_start-slice.begin;
     // The preceding preprocessing or inference command has completed/reset.
     *slot.extractor = *slot.pristine_extractor;
     const auto delivery = DeliverInput(*slot.extractor, contract_.input_blob.c_str(),
@@ -1230,6 +1242,8 @@ HV_Result AndroidSession::Run(const HV_GpuFrameRefV1& frame,
 #if defined(HV_ANDROID_TOPDOWN_EVAL_TRACE)
     const int64_t copy_begun = trace_raw ? TraceUs() : 0;
 #endif
+    const auto copy_start=slice.Mark();
+    if(copy_start)slice.execute=copy_start-extract_start; // includes device output conversion and download
     for (size_t i = 0; i < contract_.output_blobs.size(); ++i) {
         const auto& mat = slot.cpu_outputs[i];
         DenseOutputLayout layout;
@@ -1262,6 +1276,7 @@ HV_Result AndroidSession::Run(const HV_GpuFrameRefV1& frame,
     }
     if (backend_options_.raw_tensor) ++raw_trace_successes;
 #endif
+    if(copy_start)slice.copy=slice.Mark()-copy_start;
     count = static_cast<uint32_t>(contract_.output_blobs.size());
     error.clear();
     consumer.role_owner = this;

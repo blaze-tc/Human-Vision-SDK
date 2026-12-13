@@ -229,6 +229,7 @@ void GpuRuntimeHost::Run(uint32_t index) {
         }
         Completion completion;
         completion.frame=next;
+        completion.timing=detail::pose_slice;
         completion.capture_steady_us=input.capture_steady_us;
         completion.envelope=source_envelope;
         auto& envelope=completion.envelope;

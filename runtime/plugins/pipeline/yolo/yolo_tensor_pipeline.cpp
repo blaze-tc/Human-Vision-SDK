@@ -1,3 +1,4 @@
+#include "common/pose_lab.h"
 #include "plugins/pipeline/yolo/yolo_tensor_pipeline.h"
 #include "plugins/pipeline/yolo/yolo_decoder.h"
 #include "plugins/pipeline/yolo/yolo_rgb_preprocess.h"
@@ -260,6 +261,7 @@ struct Instance {
     // ORT storage is allocated at creation and reused across all source sizes.
     std::vector<float> planar;
     bool cpu=false;
+    int lab_flags=0;
     std::vector<Axis> horizontal,vertical;
     std::array<HV_BodyObservationV1,8> observations{};
     uint64_t executions=0,attempts=0,validation_failures=0;
@@ -278,8 +280,16 @@ struct Instance {
         // The host factory, rather than this plugin, owns that resource's heap.
         if(session)try{host.release_backend(host.context,backend,session);}catch(...){}
     }
+    // Preserve the original integer interpolation and exact /255.f conversion.
+    template<bool Direct>
+    void Store(size_t pixel,int channel,int value) noexcept {
+        const auto sample=uint8_t(std::clamp(value,0,255));
+        if constexpr(Direct)planar[size_t(channel)*width*height+pixel]=sample/255.f;
+        else pixels[pixel*3+channel]=sample;
+    }
+    template<bool Direct>
     void Preprocess(const HV_VideoFrame& frame,int channels,bool rgb) noexcept {
-        if(width==512&&height==288&&yolo::TryFastRgbPreprocess(frame,pixels.data()))return;
+        if(!Direct&&width==512&&height==288&&yolo::TryFastRgbPreprocess(frame,pixels.data()))return;
         if(source_width!=frame.width||source_height!=frame.height){
             BuildAxis(frame.width,horizontal,true);BuildAxis(frame.height,vertical,false);
             source_width=frame.width;source_height=frame.height;
@@ -300,14 +310,15 @@ struct Instance {
                     // The staged shifts are significant for uint8 parity;
                     // floating interpolation followed by lround differs by 1.
                     const int value=(((ay.weight0*(a>>4))>>16)+((ay.weight1*(b>>4))>>16)+2)>>2;
-                    pixels[(size_t(y)*width+x)*3+channel]=uint8_t(std::clamp(value,0,255));
+                    Store<Direct>(size_t(y)*width+x,channel,value);
                 }
             }
         }
     }
+    template<bool Direct>
     void PreprocessLetterbox(const HV_VideoFrame& frame,int channels,bool rgb,const yolo::Geometry& geometry) noexcept {
         if(!cpu&&yolo::TryPaddedRgb(frame,pixels.data(),width,height,geometry.left,geometry.top))return;
-        if(int64_t(frame.width)*height==int64_t(frame.height)*width){Preprocess(frame,channels,rgb);return;}
+        if(int64_t(frame.width)*height==int64_t(frame.height)*width){Preprocess<Direct>(frame,channels,rgb);return;}
         const bool width_limited=int64_t(frame.width)*height>=int64_t(frame.height)*width;
         const double scale=width_limited?double(width)/frame.width:double(height)/frame.height;
         const int rw=width_limited?width:int(frame.width*scale);
@@ -316,7 +327,19 @@ struct Instance {
             BuildLetterboxAxis(frame.width,horizontal,rw,true);BuildLetterboxAxis(frame.height,vertical,rh,false);
             source_width=frame.width;source_height=frame.height;
         }
-        std::fill(pixels.begin(),pixels.end(),114);
+        if constexpr(Direct) {
+            // Only write the padding. Interior data goes directly into CHW.
+            for(int c=0;c<3;++c) {
+                auto* base=planar.data()+size_t(c)*width*height;
+                std::fill_n(base,geometry.top*width,114/255.f);
+                std::fill(base+(geometry.top+rh)*width,base+height*width,114/255.f);
+                if(rw!=width)for(int y=geometry.top;y<geometry.top+rh;++y){
+                    auto* row=base+y*width;
+                    std::fill_n(row,geometry.left,114/255.f);
+                    std::fill(row+geometry.left+rw,row+width,114/255.f);
+                }
+            }
+        } else std::fill(pixels.begin(),pixels.end(),114);
         const auto* source=static_cast<const uint8_t*>(frame.data);
         for(int y=0;y<rh;++y){
             const auto& ay=vertical[y];
@@ -331,7 +354,7 @@ struct Instance {
                     const int b=bottom[size_t(ax.first)*channels+offset]*ax.weight0+
                         bottom[size_t(ax.second)*channels+offset]*ax.weight1;
                     const int value=(((ay.weight0*(a>>4))>>16)+((ay.weight1*(b>>4))>>16)+2)>>2;
-                    pixels[(size_t(y+geometry.top)*width+x+geometry.left)*3+channel]=uint8_t(std::clamp(value,0,255));
+                    Store<Direct>(size_t(y+geometry.top)*width+x+geometry.left,channel,value);
                 }
             }
         }
@@ -479,8 +502,13 @@ HV_Result CreateImpl(const HV_PipelineConfigV1* config,const HV_HostServicesV1* 
             backend_options["core_mask"]=mask;
         }
 #endif
+        detail::PoseLab lab;
+        lab.mode=profile.value("pose_benchmark_flags",0);
+        if(!cpu && (lab.mode>>5))backend_options["core_mask"]=lab.CoreMask()?Json(lab.CoreMask()):Json("auto");
         const auto options=backend_options.dump();
         auto self=std::make_unique<Instance>(*host,config->max_bodies,cpu,model_width,model_height);
+        self->lab_flags=lab.mode;
+        if(cpu && (lab.mode&8))std::vector<uint8_t>().swap(self->pixels);
         self->image_contract=ImageContractFingerprint(config->model_manifest_utf8,config->options_utf8);
         const HV_BackendConfigV1 backend_config{sizeof(backend_config),HV_PLUGIN_API_V1,path.c_str(),options.c_str(),provider};
         const auto status=host->create_backend(host->context,&backend_config,&self->backend,&self->session,error);
@@ -538,18 +566,24 @@ HV_Result HV_CALL Process(void* instance,const HV_PipelineInputV1* input,HV_Pipe
     }
     try {
         const auto begin=Clock::now();
-        self.PreprocessLetterbox(frame,channels,rgb,geometry);
-        if(self.cpu)for(size_t pixel=0;pixel<size_t(width)*height;++pixel)
+        auto& timing=detail::pose_slice;
+        timing.Start(self.lab_flags);
+        const bool direct=self.cpu && (self.lab_flags&8);
+        if(direct)self.PreprocessLetterbox<true>(frame,channels,rgb,geometry);
+        else self.PreprocessLetterbox<false>(frame,channels,rgb,geometry);
+        if(self.cpu&&!direct)for(size_t pixel=0;pixel<size_t(width)*height;++pixel)
             for(int channel=0;channel<3;++channel)
                 self.planar[size_t(channel)*width*height+pixel]=self.pixels[pixel*3+channel]/255.f;
         const auto prepared=Clock::now();
         out->preprocess_ms=Milliseconds(begin,prepared);
+        if(timing.begin)timing.prep=timing.Mark()-timing.begin;
         HV_TensorViewV1 tensor{sizeof(tensor),HV_PLUGIN_API_V1,"in0",3,4,{1,height,width,3},self.pixels.data(),self.pixels.size()};
         if(self.cpu)tensor={sizeof(tensor),HV_PLUGIN_API_V1,"in0",1,4,{1,3,height,width},self.planar.data(),self.planar.size()*sizeof(float)};
         HV_TensorViewV1 outputs[2]{};uint32_t tensor_count=0;++self.attempts;
         const auto status=self.backend->run(self.session,&tensor,1,outputs,2,&tensor_count,error);
         const auto inferred=Clock::now();out->inference_ms=Milliseconds(prepared,inferred);
         if(status!=HV_OK){self.Publish(0,out->inference_ms,frame.timestamp_us);return status;}
+        if(timing.begin&&self.cpu)timing.execute=std::chrono::duration_cast<std::chrono::microseconds>(inferred-prepared).count();
         ++self.executions;
         float scores[8]{};uint32_t count=0;
         if(tensor_count!=2||!OutputTensor(outputs[0],"out0",self.rows,65)||!OutputTensor(outputs[1],"out1",self.rows,51)||
@@ -557,7 +591,10 @@ HV_Result HV_CALL Process(void* instance,const HV_PipelineInputV1* input,HV_Pipe
             ++self.validation_failures;self.Publish(0,out->inference_ms,frame.timestamp_us);
             Error(error,"YOLO tensor output shape, dtype, names, byte counts or finite values are invalid");return HV_ERR_INTERNAL;
         }
-        std::copy_n(self.observations.data(),count,out->bodies);out->body_count=count;
+        const auto copying=timing.Mark();
+        std::copy_n(self.observations.data(),count,out->bodies);
+        if(copying)timing.copy=timing.Mark()-copying;
+        out->body_count=count;
         out->postprocess_ms=Milliseconds(inferred,Clock::now());self.Publish(count,out->inference_ms,frame.timestamp_us);
         Error(error,"");return HV_OK;
     }catch(const std::exception& ex){out->body_count=0;self.Publish(0,out->inference_ms,frame.timestamp_us);Error(error,ex.what());return HV_ERR_INTERNAL;}

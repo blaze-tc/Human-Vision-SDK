@@ -1,4 +1,5 @@
 #pragma once
+#include "common/pose_lab.h"
 #include "host/plugin_registry.h"
 #include "core/latest_frame_slot.h"
 #include "common/frame_envelope.h"
@@ -19,6 +20,7 @@ public:
         HV_ObservationFrameV1 frame{};
         FrameEnvelope envelope;
         PipelineDiagnostics diagnostics{};
+        detail::PoseSlice timing{};
     };
     void SetCompletionNotifier(void* context, void (*notify)(void*)) { completions_.Configure(context,notify); }
     bool TryTakeCompletion(Completion& completion) { return completions_.TryTake(completion); }

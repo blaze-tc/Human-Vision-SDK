@@ -294,7 +294,7 @@ void RuntimeHost::Run(uint32_t index) {
         }
         HV0_EVENT("pre_infer_us",hvstage0::Identity(metadata.envelope),int64_t(next.preprocess_ms*1000),int64_t(next.inference_ms*1000));
         HV0_EVENT("post_us",hvstage0::Identity(metadata.envelope),int64_t(next.postprocess_ms*1000),next.body_count);
-        completions_.Publish({next,metadata.envelope,diagnostics});
+        completions_.Publish({next,metadata.envelope,diagnostics,detail::pose_slice});
         completion_published=true;
     }
 }

@@ -292,7 +292,8 @@ namespace HumanVision
             if (candidate.OpenInputOnInitialize && candidate.SourceKind == InputKind.Rtsp) {
                 stream = OriginalRtspStream(candidate);
             }
-            var nativeConfig = new HumanVisionConfig { RuntimeRoot = root, Profile = contract.ProfileId, MaxBodies = candidate.Recognition.MaxBodies };
+            var nativeConfig = new HumanVisionConfig { RuntimeRoot = root, Profile = contract.ProfileId, MaxBodies = candidate.Recognition.MaxBodies,
+                EvaluationFlags = (int)candidate.EvaluationMode };
             bool independent = candidate.ExecutionPolicy != HumanVisionExecutionPolicy.CompatibleUnityInput &&
                 candidate.SourceKind == InputKind.Rtsp && candidate.OpenInputOnInitialize;
             if (independent) {

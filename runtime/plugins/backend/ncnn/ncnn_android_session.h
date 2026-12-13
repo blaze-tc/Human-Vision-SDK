@@ -70,6 +70,7 @@ private:
     gpu::SlotToken active_token_{};
     ncnn::Option option_;
     BackendOptions backend_options_{};
+    int lab_precision_=0;
     bool detector_role_ = false;
     InputContract contract_;
     PreparedInputState prepared_state_;

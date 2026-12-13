@@ -66,6 +66,7 @@ namespace HumanVisionAcceptance
         internal string TemperatureLine { get; private set; } = RuntimePrefabTemperatureLine.Unavailable;
         public string ExportPath { get; private set; } = "";
         internal long AcceptedResults => acceptedResults;
+        internal HardwareSample LastHardware => displayedTemperatureSample;
         internal long ValidSkeletonResults { get; private set; }
         internal long ValidSkeletonPresented { get; private set; }
         internal double ValidSkeletonFps { get; private set; } = -1;

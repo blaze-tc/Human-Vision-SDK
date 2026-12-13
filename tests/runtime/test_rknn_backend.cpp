@@ -428,6 +428,9 @@ TEST_F(RknnBackend, ValidatesOptionsAndReadsNhwcAttributesWithoutGuessing) {
     ASSERT_EQ(Create(),HV_OK)<<detail;ASSERT_EQ(Run(),HV_OK);EXPECT_EQ(loader.state.mask,1u);
 }
 TEST_F(RknnBackend, IndependentInstancesCanSelectEachSingleCoreOrAllCores) {
+    config.options_utf8=R"({"core_mask":"auto"})";
+    ASSERT_EQ(Create(),HV_OK)<<detail;ASSERT_EQ(Run(),HV_OK);EXPECT_EQ(loader.state.mask,0u);
+    plugin.backend->destroy(session);session=nullptr;
     for(unsigned mask:{1u,2u,4u,7u}) {
         const auto options=std::string("{\"core_mask\":")+std::to_string(mask)+"}";
         config.options_utf8=options.c_str();ASSERT_EQ(Create(),HV_OK)<<detail;

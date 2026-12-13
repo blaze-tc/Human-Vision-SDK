@@ -68,6 +68,7 @@ namespace HumanVisionAcceptance
             telemetry.Reset();
             if (redrawRig != null) redrawRig.gameObject.SetActive(false);
             LoadStartup();
+            BindBenchmark();
             Run(PrepareManualChoices());
         }
 
@@ -142,6 +143,7 @@ namespace HumanVisionAcceptance
             diagnostics.SetInputAddress(options.SourceKind == InputKind.Rtsp ? options.Input.RtspUrl : null);
             try {
                 ConfigureInteractiveOptions(options);
+                options.EvaluationMode = SelectEvaluationMode(options);
                 options.Validate();
             }
             catch (ArgumentException error) { status = error.Message; yield break; }
@@ -356,6 +358,7 @@ namespace HumanVisionAcceptance
             telemetry.Observe(updateStart, activeSdk, actualBackend, paired, matched, visibleJoints, visibleBones,
                 diagnostics.ValidSkeletonFps, previewFps);
             ObserveDisplayedStream(activeSdk);
+            ObserveBenchmark(activeSdk);
             if (Time.unscaledTime < nextStatusAt) return;
             nextStatusAt = Time.unscaledTime + .15f;
             if (view == null) {

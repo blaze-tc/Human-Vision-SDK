@@ -1,3 +1,4 @@
+#include "common/pose_lab.h"
 #include "plugins/pipeline/yolo/yolo_gpu_pipeline.h"
 #include "plugins/pipeline/yolo/yolo_decoder.h"
 #include "plugins/backend/ncnn/ncnn_vulkan_backend.h"
@@ -27,7 +28,7 @@ struct Instance {
     yolo::Decoder decoder;
     uint64_t generation=0,executions=0;
     int64_t last_frame=-1;
-    int capacity=0;
+    int capacity=0,lab_flags=0;
     Instance(const HV_HostServicesV3& services,int limit,int width,int height):host(services),decoder(width,height),capacity(limit){}
     void Release() {if(session)host.release_gpu_backend_v3(host.v2.v1.context,backend,session);session=nullptr;backend=nullptr;}
     ~Instance(){Release();}
@@ -100,6 +101,12 @@ HV_Result HV_CALL Create(const HV_PipelineConfigV1* c,const HV_HostServicesV3* h
         for(int i=0;i<3;++i)if(contract.mean[i]!=0||contract.norm[i]!=1.f/255.f||contract.pad_rgb[i]!=114)
             throw std::runtime_error("YOLO requires RGB /255 and pad114");
         auto self=std::make_unique<Instance>(*h,c->max_bodies,contract.width,contract.height);
+        self->lab_flags=options.value("pose_benchmark_flags",0);
+        if(self->lab_flags&6){
+            if(execution_contract!="raw_tensor_fp32_v1"||((self->lab_flags&6)==6))
+                throw std::runtime_error("Unsupported internal precision for this evaluation graph");
+            manifest["lab_internal_precision"]=self->lab_flags&6;
+        }
         manifest["active_role"]="body";self->manifest=manifest.dump();self->root=c->asset_root_utf8;self->contract=std::move(contract);
         if(!RegisterPipelineDiagnostics(self.get()))throw std::runtime_error("Pipeline diagnostics capacity exhausted");
         *out=self.release();return HV_OK;
@@ -131,6 +138,7 @@ HV_Result HV_CALL Process(void* p,const HV_GpuFrameRefV1* f,HV_ObservationFrameV
         const float sx=float(rw)/f->width,sy=float(rh)/f->height;
         transform.source_rect_px={-g.left/sx,-g.top/sy,g.width/sx,g.height/sy};
         for(int i=0;i<3;++i)transform.norm[i]=self.contract.norm[i];
+        detail::pose_slice.Start(self.lab_flags);
         const auto begin=Clock::now();HV_TensorViewV1 tensors[2]{};uint32_t tensor_count=0;
         const auto status=self.backend->v1.run_image(self.session,f,&transform,tensors,2,&tensor_count,e);
         out->inference_ms=std::chrono::duration<float,std::milli>(Clock::now()-begin).count();
