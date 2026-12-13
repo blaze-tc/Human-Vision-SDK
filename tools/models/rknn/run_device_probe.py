@@ -95,7 +95,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--warmup', type=int, default=30)
     parser.add_argument('--iterations', type=int, default=300)
-    parser.add_argument('--cores', type=int, nargs='+', choices=[1, 7], default=[1, 7])
+    parser.add_argument('--cores', type=int, nargs='+', choices=[0, 1, 2, 4, 7], default=[1, 7])
     parser.add_argument('--run-timeout', type=int, default=600)
     args = parser.parse_args()
     if not 0 <= args.warmup <= 1000 or not 1 <= args.iterations <= 10000 or not 1 <= args.run_timeout <= 3600:

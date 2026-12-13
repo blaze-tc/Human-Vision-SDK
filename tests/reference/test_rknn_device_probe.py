@@ -29,6 +29,14 @@ class RknnDeviceProbeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn('argument', result.stdout)
 
+    def test_each_supported_core_reaches_file_validation(self):
+        for mask in (0, 1, 2, 4, 7):
+            with self.subTest(mask=mask):
+                result = self.run_probe('/missing.so', '/missing.rknn', '/missing.rgb',
+                                        '/tmp/unused', 640, 384, 1, 5, mask)
+                self.assertEqual(result.returncode, 3)
+                self.assertNotIn('"completed":', result.stdout)
+
     def test_wrong_input_byte_count_fails_without_inference(self):
         with tempfile.TemporaryDirectory() as folder:
             rgb = Path(folder) / 'input.rgb'

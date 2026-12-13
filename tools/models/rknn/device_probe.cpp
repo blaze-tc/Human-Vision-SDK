@@ -104,12 +104,12 @@ struct Samples {
 };
 static int Main(int argc, char** argv) {
     if (argc!=10) {
-        std::fprintf(stderr,"usage: hv_rknn_probe runtime.so candidate.rknn input.rgb output-prefix width height warmup iterations core-mask(0|1|7)\n"); return 2;
+        std::fprintf(stderr,"usage: hv_rknn_probe runtime.so candidate.rknn input.rgb output-prefix width height warmup iterations core-mask(0|1|2|4|7)\n"); return 2;
     }
     unsigned w,h,warmup,count,mask;
     if (!Integer(argv[5],w) || !Integer(argv[6],h) || !Integer(argv[7],warmup) ||
         !Integer(argv[8],count) || !Integer(argv[9],mask) || w<32 || h<32 || w>960 || h>960 ||
-        w%32 || h%32 || warmup>1000 || count<1 || count>10000 || (mask!=0 && mask!=1 && mask!=7)) {
+        w%32 || h%32 || warmup>1000 || count<1 || count>10000 || (mask!=0 && mask!=1 && mask!=2 && mask!=4 && mask!=7)) {
         std::fprintf(stderr,"invalid argument: bounded shape/count or core selection\n"); return 2;
     }
     std::vector<unsigned char> image,model;

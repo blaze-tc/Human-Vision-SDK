@@ -1,3 +1,49 @@
+## 2026-12-13 骨骼专项 · 单次安装对照与端侧筛选
+
+研发候选 `5e3bc74`，仅限内部测试。稳定 main 未改。详细结论见 [性能报告](PerformanceReport.md)，当前状态见 [任务清单](OptimizationTasks.md)。调用方式、公开 V1 ABI 与原有默认值保留。新增实验开关、分段指标、预先布置的性能面板及自动多档采集。所有本轮归档、样本、离线测试与报告原始数据都在 `.codex/rk3588-integration/pose7`。研究权重未随包分发。
+
+### 证据与命令
+
+以下是候选检出目录与本机缓存中执行的主要命令。默认使用新输出目录并保留已有证据。Windows 环境依赖与 Android NDK 路径沿用本机 native.ps1。
+
+```powershell
+$lab='E:/Project/Human Vision SDK/.codex/rk3588-integration'
+$p7="$lab/pose7"
+$refpy='E:/Project/Human Vision SDK/.codex/legacy/.venv-reference/Scripts/python.exe'
+Set-Location "$lab/sdk"
+pwsh -NoProfile -File "$p7/native.ps1"
+py -3 -B tools/maintenance/check_architecture_boundaries.py
+py -3 -B tools/maintenance/generate_component_catalog.py --check
+py -3 -B "$p7/compile.py"
+py -3 -B "$p7/package7.py"
+py -3 -B "$p7/package7.py" board
+py -3 -B "$p7/installed7.py"
+& $refpy -B tests/reference/test_pose_screening.py
+py -3 -B tests/reference/test_pose_report_summary.py
+& $refpy -B -m unittest discover -s tools/package -p test_unity_runtime_payload.py
+& $refpy -B -m unittest discover -s tools/package -p test_windows_yolo_release.py
+& $refpy -B tools/models/rknn/prepare_pose_calibration.py --source "$lab/stage6/model-runs/active-frames/frames.rgb" --output "$p7/holdout640" --size 640 384 --stride 1
+py -3 -B tools/benchmark/pose_output_comparison.py "$p7/model-runs/quality" "$p7/drift.json"
+```
+
+- 原生测试先失败于缺少实验能力。清理过期编译对象并修复非法 core_mask 检查后，Release Windows CTest 596/596、指定的 DirectML 构建回归子集 2/2，Android arm64 RKNN OFF/ON 均构建通过。检查 `ctest.xml`、`dml.xml`、`arch7.log` 和 `catalog7.log`。独立 C# 编译复用工程实际响应文件，编辑器与 Android 各 3 个程序集，均零错误。发布包与 Windows YOLO 测试合计 4 项通过。
+- `test_pose_screening.py` 初次缺校准工具且未拒绝错误布局，修复后 4 项通过。补充 55×96 短边取整用例，初测 367 对 366 失败，修复为向下取整后重跑通过。`test_pose_report_summary.py` 3 项通过。首次全量 RKNN Python 测试 32 项中有 6 项环境错误，本地补齐原哈希约束的 folded-fp 工件后，排除 Linux 专用 test_rknn_device_probe.py 的 28 项通过。该 Linux 模块仍未在 Linux 执行。另在 Android 直接运行同一 C++ 探针的错误路径。修改前掩码 2/4 被参数校验拒绝，修改后 0/1/2/4/7 均通过参数校验并正确拒绝缺失输入。缺参数、错尺寸、掩码 3、错误字节数和缺少运行库均返回预期失败。未执行 NPU。
+- `pose7/CheckMeter.cs` 用 Unity 的 Mono 分别加载两套实编程序集，读取 LE2120 的 4 组 PoseLab/PoseCalls 计数，验证错误模式、缺项、负数与非有限值、5000 项环形窗口、滚动均值、分位数和重置。两套均通过，非 Play Mode 实测。
+
+```powershell
+Set-Location $p7
+$env:PYTHONPATH='E:/Project/Human Vision SDK/.codex/legacy/out/hlk-cpu-384x224/model-root-yolo26/packages'
+& $refpy -B ../sdk/tools/benchmark/pose_graph_matrix.py --weights assets --digests assets.json --sdk ../stage6/staging6/upm/com.blazetc.humanvision/RuntimeData/modelpacks/yolov8n-pose-rectangle640x384-fp32-local --frames ../stage6/model-runs/active-frames/frames.rgb --out matrix1
+$env:PYTHONPATH=''
+py -3 -B screen_results.py
+py -3 -B ../sdk/tools/benchmark/pose_runtime_replay.py --dll staging7/upm/com.blazetc.humanvision/Runtime/Plugins/x86_64/humanvision.dll --runtime staging7/upm/com.blazetc.humanvision/RuntimeData --rgb ../stage6/model-runs/active-frames/frames.rgb --output desktopSlow.jsonl --backends cpu directml --warm 8 --repeats 2 --interval-ms 180
+py -3 -B compile_report.py
+```
+
+- 60 个图全部执行并校验哈希。首版回放未按 profile 频率间隔提交，第二帧被限速。修正测试端等待，保持 SDK 调度不变。另以 `--warm 8 --repeats 4` 分别传 `--backends cpu` 和 `--backends directml` 测量最小 50 ms 间隔。固定 180 ms 测量三档四轮结果摘要一致，CPU 与 DirectML 高档未稳定改善。
+- 实机 Android 14 LE2120，NDK 28.2.13676358，`hv_mobile_ncnn_probe` 每组预热 10 次，`screen_on.py` 亮屏每组实测 48 次，ABBA 各档两两交错。中档 140.37 → 122.83 ms，高档 279.67 → 231.99 ms，低档 87.31 → 87.11 ms。另用相同画面 72 次输出对照膝踝，未验证真实精度。`pose_device_replay RuntimeData frames.rgb 110` 亮屏对照实际 CPU C ABI，四组各预热 8 次、测量 16 次，整体变化 +0.83% 与 −0.61%。临时探针与输入已从手机清理，记录在 pose7。
+- 仅在实际工程 Human-Vision-SDK-Test 中通过 UPM 安装 .7 配套本地归档。manifest、lock、包缓存 68+313 个文件、模型 57 个文件、示例 55 个文件、8 个缩放角与唯一构建场景已在磁盘核验。UPM 服务已完成解析，Unity 编辑器停在 Missing Signature，尚待本机用户处理。已从已安装包将数据与示例放入 Assets，保留正式模型安装与 Sample.Import 的编辑器复核。不得将文件校验报告成 Play Mode、APK、游戏提升或 RK3588 验收。下一步用原 Player Settings 和 Build And Run，包名 `com.yuexinhuyu.HumanVisionSDKTest`，一次安装完成多组采集。
+
 ## 2026-12-13 阶段 6 · Unity 6.7、Android 运行数据及骨骼相机
 
 候选源代码 `f6fe964`，SDK `0.4.3-integration.6`，Input `0.1.3-integration.6`。仅本机评估。稳定 main、公共 C ABI、识别模型、分析档位及图像与姿态配对语义保持不变。
