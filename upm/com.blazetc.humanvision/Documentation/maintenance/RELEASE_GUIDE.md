@@ -1,5 +1,9 @@
 # v0.4.1 正式版
 
+## v0.4.3 正式版
+
+本版使用 `tools/package/release-043-authority.json` 核对 SDK 0.4.3 与 Input 0.1.3。正式 tgz 必须经组织签名。公开 Android 库使用 RKNN-OFF。RKNN-ON 替代包仅在本地提供，禁止上传到公开 Release。旧版命令和清单只作历史记录。
+
 SDK 0.4.1 和 Input 0.1.1 同用 `v0.4.1`。Android 原图桥修复随 Input 新库交付，Runtime Prefab Acceptance 的 UGUI 与场景点线随 SDK Samples 交付。公共 Android SDK 为 RKNN-OFF，匹配的完整 RKNN-ON SDK 与私有模型和厂商库走本地交付。[变更与验证范围](../reports/2026-11-24-v041-release.md)
 
 先验证原生 SDK、Input、Unity 编辑器和 Sample。覆盖 Android Vulkan loader 入口保护、设备代次、停用预览时的资源所有权，保持发布过的 C ABI 和 Windows 导出序号。用 Input-first 的干净项目验证 UPM 和离线包，加载实际公共库与模型，检查 Sample 能导入并通过场景引用启动。

@@ -3,11 +3,11 @@
     "composition_id": "main-preview7-restored-android-cpu-yolo-v1",
     "distribution_qualified": false,
     "hardware_fps_acceptance": false,
-    "input_native_sha256": "d53c66fb39cdcbd2f50972f86c38f7095e6851096810e1d11f5706b12118fc86",
-    "sdk_native_sha256": "fb18d3e0efd915bf14ca93beebc478d292b5a81687ac29dec64aa5f93670ad77",
+    "input_native_sha256": "302ba272579e1e0fa1c8f0c0bf1ac0899334f9e33d4fb6061db00080591933ad",
+    "sdk_native_sha256": "caa8635a1da5a55848a3b0d9a05ff16a159e6f952a7168dd8291e48496273c9b",
     "windows_default_profile": "windows-yolo-directml-medium",
     "windows_explicit_cpu_profile": "windows-yolo-cpu-medium",
-    "windows_native_sha256": "d1ceaaf1d66e23329a057e8f6ac47c141159d45b5032ffcf9bd40b3b534cac0e"
+    "windows_native_sha256": "fe04523e33222fd9c362d51251d9c33751f1743a75fa83b02163fb5fd150f696"
   },
   "cpu_yolo_extension": {
     "baseline_sdk_native_sha256": "8689efb872d76a825595ec4701375cf0c3c0f44d27a12d9bf2a8c9240ece4681",

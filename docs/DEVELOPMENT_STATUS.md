@@ -1,3 +1,27 @@
+## 2026-12-14 · SDK 0.4.3 / Input 0.1.3 正式版
+
+- 以 `eb8c986` 为运行时代码基础，更新版本常量、UPM 依赖和原生镜像。见[发行范围与限制](reports/2026-12-14-v043-release.md)。公共 Android ARM64 API 26 库显式关闭 RKNN 和诊断跟踪，使用 16 KB 对齐。RK3588 对应的 SDK 在本地单独交付。未改变冻结的 V1 接口，未宣称板端验收或高档持续慢帧已解决。
+- 使用 `tools/package/release-043-authority.json` 核验 779 项文件、418 个 GUID、8 个 Android 库和 9 个 Windows 库。Unity 6000.7.0f1 为两包签名，独立工程导入两包和 Runtime Prefab Acceptance，签名均有效。场景检查 910 个对象，缺失脚本 0，缩放角 8。首次检查把提示文字也计入角标，改用精确对象名及实际的中文调度控件复核通过。
+- Windows Release CTest 596/596，DirectML 子集 2/2，架构、组件目录和 Git 换行检查通过。包测试 63/63，导出检查 9/9，GPU 调度和提交控制 6/6。实机数据沿用下方候选版记录。本次验证不涉及再次发布手机 APK。
+- 复核命令见[签名发行流程](maintenance/RELEASE_GUIDE.md)。本地使用 `py -3 -B tools/package/package_release_snapshot.py --authority tools/package/release-043-authority.json --prepare-signing --output "$work/pub-in"` 准备签名输入，使用同一清单、已核对的组织 ID 和两份签名归档生成发布快照。测试命令为 `py -3 -B -m unittest discover -s tools/package -p test_*.py` 和 `py -3 -B -m unittest discover -s tests/reference -p test_sdk_export_authority.py`。校验值以本次发布附件为准。
+
+## 2026-12-13 · .8 版 Android 中高档持续识别冷机对照
+
+- 在研发检出 `eb8c986` 上验证 SDK 0.4.3-integration.8 及 Input 0.1.3-integration.7。详见 [持续识别对照](PerformanceReport.md#android-持续识别冷机对照)。中高档识别效率提升，高档持续运行的整屏流畅度仍未通过。保留研发候选，不改默认策略。
+- 先在 Human-Vision-SDK-Test 的 Runtime Prefab Acceptance 运行 Windows DirectML 中高档。Unity 6000.7.0f1 原工程 File / Build And Run 一次成功，约 568 秒。沿用工程 PlayerSettings、Android 构建参数及包名，启用场景沿用同一 GUID，指向 .8 样例。输出放入项目 .codex，结束后恢复原输出路径。构建后校验两包签名、65 个插件及运行资源、APK 签名与对齐。构建后另发生的启动图引用变更未回退。
+- 同一 LE2120 上旧版两轮与新版十轮共 12 个独立进程。四种策略均用原面板操作，每档追加一次较低温自适应复测。12 轮 GPU 配置、帧时间戳覆盖和连续结果检查通过，两版 APK 内 57 个运行时文件一致。未在完整宿主游戏或 RK3588 板上验证。
+- 本机证据在 SDK 主目录 `.codex/rk3588-integration/pose8`。构建前后校验使用 `py -3 -B receipt-final.py`、`py -3 -B installed-signed8-final.py` 和 `pwsh -NoProfile -File real-check.ps1`。实测命令为 `py -3 -B round8.py new8HA:125:34.3 new8MA:125:34.3`、`py -3 -B controls8.py new8HP:125:34.4 new8MP:110:34.4 new8MS:95:34.4 new8HS:110:34.4 new8HU:110:34.4 new8MU:95:34.4`、`py -3 -B matched8.py`。已完成目录会拒绝覆盖。
+- 研发检出另运行 `py -3 -B tests/reference/test_unity_gpu_scheduling.py -v` 和 `py -3 -B -m unittest discover -s tests/reference -p test_gpu_frame_admission.py -v`，4 项调度测试和 2 项提交控制测试全部通过。`git diff --check` 通过。
+- 在 pose8 目录复核记录时执行下列命令。最后四步可离线重算数据和文档。
+
+```powershell
+py -3 -B audit8.py
+py -3 -B comparison.py
+py -3 -B trend.py
+node verify_chart.cjs
+py -3 -B make_notes.py
+```
+
 ## 2026-12-13 · Runtime Prefab Acceptance 复测与正式 UPM 签名
 
 - 在 `codex/rk3588-sdk-integration` 继续验证 `5e3bc74` 的 SDK 0.4.3-integration.7 和 Input 0.1.3-integration.7。未修改稳定 main，未发布 GitHub。见 [实测与逐轮解释](PerformanceReport.md#unity-项目和安装验收)、[待办](OptimizationTasks.md)、[签名发布步骤](maintenance/RELEASE_GUIDE.md)。

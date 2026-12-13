@@ -1,5 +1,9 @@
 # Unity 6.7 起的 UPM 发布签名
 
+## v0.4.3 正式版
+
+本版使用 `tools/package/release-043-authority.json` 核对 SDK 0.4.3 与 Input 0.1.3。正式 tgz 必须经组织签名。公开 Android 库使用 RKNN-OFF。RKNN-ON 替代包仅在本地提供，禁止上传到公开 Release。旧版命令和清单只作历史记录。
+
 SDK 和 Input 都需要来自同一个已确认的发布组织。正式入口是 `tools/package/package_release_snapshot.py`。下方历版命令仅记录历史流程，今后打包须增加此处的签名参数，已发布的版本、校验值与标签保持原样。
 
 ## 发布前准备

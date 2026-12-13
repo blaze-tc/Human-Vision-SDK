@@ -1,11 +1,33 @@
 {
   "abi": "arm64-v8a",
-  "api26_strong_imports": 1813,
+  "api26_strong_imports": 1308,
   "api_level": 26,
+  "audit_tool_sha256": "45945576198394c8ad4cc49fae256af9ddcfddb60eede90e37b0311308ef0e86",
+  "audited_utc": "2026-12-13T16:54:39.558690+00:00",
+  "closure_strong_imports_by_object": {
+    "libavcodec.so": 390,
+    "libavformat.so": 735,
+    "libavutil.so": 91,
+    "libhumanvision.so": 1308,
+    "libhumanvision_input.so": 885,
+    "libonnxruntime.so": 202,
+    "libswresample.so": 131,
+    "libswscale.so": 135
+  },
   "device_performance_verified": false,
   "distribution_qualified": false,
   "gpu_gate": false,
   "local_evaluation_only": true,
-  "native_sha256": "fb18d3e0efd915bf14ca93beebc478d292b5a81687ac29dec64aa5f93670ad77",
-  "ncnn_vulkan_symbols_verified": true
+  "native_sha256": "caa8635a1da5a55848a3b0d9a05ff16a159e6f952a7168dd8291e48496273c9b",
+  "ncnn_vulkan_symbols_verified": true,
+  "packaged_sha256": {
+    "libavcodec.so": "e6fb4dea877f45b25c26c098c0ce01dd150df339638f0ddcef52395bdd3ecff0",
+    "libavformat.so": "ef1bcf9a6c974b269f071dc02b2934ddbd54dd3f2b5f35475ed80a2bdca56f5f",
+    "libavutil.so": "d8f23f1c311e42b106f8947e1adf76061ec2aaeff370e16a7ae49247eebf9abd",
+    "libhumanvision.so": "caa8635a1da5a55848a3b0d9a05ff16a159e6f952a7168dd8291e48496273c9b",
+    "libhumanvision_input.so": "302ba272579e1e0fa1c8f0c0bf1ac0899334f9e33d4fb6061db00080591933ad",
+    "libonnxruntime.so": "cd1285f8955f3abcb0127d1ffaf1e5da7893d2547872a831b4717c0bfe388328",
+    "libswresample.so": "683482fd0de8a4273d33603f801ccc264d477fa643f25297e800cf7020798ebd",
+    "libswscale.so": "a521f4fbd392245e9bde27ec736eb185ec832480509e625ad18fb35401005521"
+  }
 }
