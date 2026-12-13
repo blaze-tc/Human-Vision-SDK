@@ -123,7 +123,7 @@ namespace HumanVision
             retirementSlot = NativeControllerRetirement.Reserve(this);
             IntPtr root = IntPtr.Zero, profile = IntPtr.Zero, library = IntPtr.Zero, url = IntPtr.Zero, codec = IntPtr.Zero;
             try {
-                root = Utf8(config.RuntimeRoot); profile = Utf8(config.Profile);
+                root = Utf8(config.RuntimeRoot); profile = Utf8(config.NativeProfile);
                 var value = new RuntimeControllerConfigNative {
                     Size = (uint)Marshal.SizeOf<RuntimeControllerConfigNative>(), Version = 1,
                     Runtime = new RuntimeConfigNative { Size = (uint)Marshal.SizeOf<RuntimeConfigNative>(), Version = RuntimeBindings.Version,

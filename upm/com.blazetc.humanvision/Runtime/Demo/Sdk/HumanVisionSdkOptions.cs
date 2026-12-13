@@ -13,6 +13,12 @@ namespace HumanVision
         BoundedOrder = 16, AutoCore = 32, Core0 = 64, Core1 = 96, Core2 = 128, MultiCore = 160
     }
 
+    /// <summary>Android 兼容 GPU 中高档调度策略。不会改变游戏帧率、模型档位或预览分辨率。</summary>
+    public enum HumanVisionGpuScheduling
+    {
+        Adaptive = 0, Unrestricted = 1, RenderPriority = 2
+    }
+
     /// <summary>总控启动配置。配置是草稿；Configuration 和 ActiveConfiguration 均返回独立副本。</summary>
     [Serializable]
     public sealed class HumanVisionSdkOptions
@@ -46,6 +52,8 @@ namespace HumanVision
         public bool OpenInputOnInitialize = true;
         /// <summary>Limit supported internal recognition transports to model size; public RTSP color/live output remains source-original.</summary>
         public bool UseModelSizedAnalysisInput;
+        /// <summary>仅控制 GPU 分析副本提交节奏。默认自适应，可显式选择不限速或渲染优先。</summary>
+        public HumanVisionGpuScheduling GpuScheduling;
         /// <summary>等待输入进入 Streaming 的最长时间，单位秒。</summary>
         [Min(1)] public float InputOpenTimeoutSeconds = 15;
         /// <summary>深复制可修改设置；调用方修改副本不会改变运行中的 SDK。</summary>
@@ -61,6 +69,7 @@ namespace HumanVision
         {
             if (Recognition == null || Input == null || !Enum.IsDefined(typeof(InputKind), SourceKind) ||
                 !Enum.IsDefined(typeof(ModelInputQuality), InputQuality) || !Enum.IsDefined(typeof(HumanVisionAccelerationMode), AccelerationMode) ||
+                !Enum.IsDefined(typeof(HumanVisionGpuScheduling), GpuScheduling) ||
                 !Enum.IsDefined(typeof(HumanVisionExecutionPolicy), ExecutionPolicy))
                 throw new ArgumentException("识别配置、输入配置或输入类型无效。");
             Recognition.Validate(); Input.Validate();

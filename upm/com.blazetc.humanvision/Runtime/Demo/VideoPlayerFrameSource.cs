@@ -217,14 +217,15 @@ namespace HumanVision.Demo
             }
         }
         public void BindUnifiedSource(IHumanVisionFrameSource source) => BindUnifiedSource(source, Vector2Int.zero);
-        internal void BindUnifiedSource(IHumanVisionFrameSource source, Vector2Int analysisLimit) {
+        internal void BindUnifiedSource(IHumanVisionFrameSource source, Vector2Int analysisLimit,
+            HumanVisionGpuScheduling scheduling = HumanVisionGpuScheduling.Unrestricted) {
             if(source==null)throw new ArgumentNullException(nameof(source));
             DetachUnifiedSource();_unifiedSource=source;
             if(manager==null)manager=GetComponent<HumanVisionManager>();
             if(_inputAdapter==null){_inputAdapter=GetComponent<HumanVisionInputAdapter>();if(_inputAdapter==null)_inputAdapter=gameObject.AddComponent<HumanVisionInputAdapter>();}
             _inputAdapter.manager=manager;_unifiedPreviewLastId = -1; _unifiedPreviewCount = 0; _unifiedPreviewFps = 0; _unifiedPreviewStart = Time.unscaledTime;
             _inputAdapter.presentationBridge=CaptureRuntimeViewFrames&&RuntimeViewCaptureEnabled?this:null;
-            _inputAdapter.Bind(source,analysisLimit);_livePreview=true;
+            _inputAdapter.Bind(source,analysisLimit,scheduling);_livePreview=true;
         }
         public void DetachUnifiedSource(){if(_inputAdapter!=null)_inputAdapter.Detach();_unifiedSource=null;ResetPresentation();if(CaptureRuntimeViewFrames)PresentMatchedOverlay(null);ResetRuntimeViewHistory();}
         internal bool CaptureRuntimeViewFrames { get; set; }

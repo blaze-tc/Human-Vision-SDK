@@ -3,6 +3,51 @@ using HumanVision.Input;
 using UnityEngine;
 using UnityEngine.Rendering;
 namespace HumanVision.Demo {
+// 仅调度 Android 单路 GPU 分析复制。预览、结果轮询和 Unity 的目标帧率保持独立。
+internal struct GpuRenderPacing {
+    private double previous, window, cost, next;
+    private long sequence;
+    private int intervals, late, target, pressure;
+    private bool initialized;
+
+    // 16:9 的有效画面由原生预处理补边。低档已有分流，其他模型不套用此规则。
+    internal static int CopyWidth(int width, int height) =>
+        (width == 640 && height == 384) || (width == 960 && height == 576) ? width : 0;
+
+    internal void Observe(double now, int targetFps, long result, double pipelineMs) {
+        int fps = targetFps > 0 ? Math.Min(240, targetFps) : 30;
+        if (!initialized || target != fps || now < previous || now - previous > .5) {
+            this = default;
+            initialized = true;
+            window = previous = now;
+            target = fps;
+        }
+        if (now > previous) {
+            ++intervals;
+            if ((now - previous) * fps > 1.5) ++late;
+            previous = now;
+            if (now - window >= .5) {
+                // 连续错过预算时才让出更多 GPU 时间。恢复使用更低的阈值，避免逐帧振荡。
+                if (late * 10 >= intervals) pressure = Math.Min(3, pressure + 1);
+                else if (late * 25 <= intervals) pressure = Math.Max(0, pressure - 1);
+                window = now;
+                intervals = late = 0;
+            }
+        }
+        if (result <= 0 || result == sequence || !(pipelineMs > 0) || double.IsInfinity(pipelineMs)) return;
+        sequence = result;
+        double sample = Math.Min(200, pipelineMs) * .001;
+        cost = cost == 0 ? sample : cost + .2 * (sample - cost);
+    }
+
+    internal bool CanSubmit(double now) => now >= next;
+    internal void Accept(double now, bool priority = false) {
+        // 空闲时提前准备下一帧。压力升高时逐步收紧，不把错过的工作攒到下一帧。
+        double factor = priority ? 1.10 + .10 * pressure : .78 + .12 * pressure;
+        next = now + cost * factor;
+    }
+}
+
 // Optional SDK consumer. The input source and independent FramePreview own playback.
 [DefaultExecutionOrder(100)]
 public sealed class HumanVisionInputAdapter:MonoBehaviour {
@@ -17,6 +62,9 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
     private long latest=-1,firstSubmitted=-1,submitted=-1,minimumSequence;
     private bool gpuActive,closing,watched;
     private Vector2Int analysisLimit;
+    private GpuRenderPacing pacing;
+    private HumanVisionGpuScheduling scheduling;
+    private bool paceGpu;
     internal Vector2Int AnalysisLimit => analysisLimit;
     private bool cpuBridgeConfigured;
     internal Vector2Int SubmittedGpuAnalysisSize { get; private set; }
@@ -107,6 +155,7 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
         internal readonly HumanVisionAndroidFrameCopyFence Gpu=new HumanVisionAndroidFrameCopyFence();
         internal readonly CpuFence Cpu=new CpuFence();
         internal RenderTexture Target;
+        internal IntPtr TargetPointer;
         internal SourceCopyLease Lease;
         internal AnalysisCopyTrace Trace;
         internal bool Active,GpuPath,GpuSnapshotObserved,GpuQueryFailureReported;
@@ -139,11 +188,15 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
     public bool RetirementPending=>closing;
     public int PendingSourceCopies {get {int count=0;for(int i=0;i<slots.Length;i++)if(slots[i].Active)count++;return count;}}
     public void Bind(IHumanVisionFrameSource newSource) => Bind(newSource, Vector2Int.zero);
-    internal void Bind(IHumanVisionFrameSource newSource, Vector2Int limit) {
+    internal void Bind(IHumanVisionFrameSource newSource, Vector2Int limit) =>
+        Bind(newSource, limit, HumanVisionGpuScheduling.Unrestricted);
+    internal void Bind(IHumanVisionFrameSource newSource, Vector2Int limit, HumanVisionGpuScheduling policy) {
         if(newSource==null)throw new ArgumentNullException(nameof(newSource));
         Detach();source=newSource;latest=-1;firstSubmitted=submitted=-1;sourceId=generation=0;
         if(analysisLimit!=limit)cpuBridgeConfigured=false;
         analysisLimit=limit;
+        scheduling=policy;
+        paceGpu=policy!=HumanVisionGpuScheduling.Unrestricted && manager!=null && manager.UsesAndroidGpuFrames;
         observedSource=observedGeneration=0;observedFrame=-1;
         minimumSequence=manager!=null?manager.ResultSequence:0;
     }
@@ -154,7 +207,8 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
         SubmittedGpuAnalysisSize=Vector2Int.zero;
         ResetSplitMatching();
         source=null;PreviewTexture=null;LatestPreviewFrameId=-1;firstSubmitted=submitted=-1;
-        closing=gpuActive||AnyActive();
+        pacing=default;
+        closing=gpuActive||AnyActive()||slots[0].Target!=null;
         if(closing)RetirementPump.Watch(this);
     }
     public bool CanPresentResult(long frameId)=>source!=null&&source.State==InputSourceState.Streaming&&
@@ -163,6 +217,9 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
     public void Tick() {
         PollRetirement();
         if(source==null)return;
+        double now=Time.realtimeSinceStartupAsDouble;
+        if(paceGpu && manager!=null && !closing)
+            pacing.Observe(now,Application.targetFrameRate,manager.ResultSequence,manager.Stats.TotalMs);
         var splitSource=source is RtspFrameSource rtsp && rtsp.HasSeparateAnalysis ? rtsp : null;
         HumanVisionTextureFrame frame;
         if(splitSource!=null) {
@@ -182,6 +239,7 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
             SubmittedGpuAnalysisSize=Vector2Int.zero;
             ResetSplitMatching();
             presentationBridge?.InvalidateRuntimeViewHistory();
+            pacing=default;
             closing=gpuActive||AnyActive();minimumSequence=manager.ResultSequence;firstSubmitted=submitted=-1;
             sourceId=generation=0;
             if(closing){RetirementPump.Watch(this);return;}
@@ -196,6 +254,8 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
             else if(Application.platform==RuntimePlatform.Android&&source is RtspFrameSource&&!HumanVisionAndroidAccelerationSelection.IsNeuralProfile(manager.ActiveRuntimeProfile)&&
                 !HumanVisionAndroidAccelerationSelection.IsCpuProfile(manager.ActiveRuntimeProfile))
                 throw new InvalidOperationException("Android hardware RTSP requires the explicitly selected GPU runtime. The existing CPU modes do not accept this source; preview continues.");
+            // 先验收来源和代次。预算不足时不拿租约、不发 Blit，下一帧仍可取最新图。
+            if(paceGpu && !pacing.CanSubmit(now))return;
             Slot free=null;for(int i=0;i<slots.Length;i++)if(!slots[i].Active){free=slots[i];break;}
             if(free==null)return;
             SourceCopyLease lease;
@@ -216,16 +276,27 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
                     : unityNowUs-Math.Max(0,inputNowUs-frame.PublishedTimestampUs);
                 if(free.GpuPath) {
                     if(free.Target==null) {
+                        free.TargetPointer=IntPtr.Zero;
                         var size=analysisLimit==Vector2Int.zero ? new Vector2Int(frame.Width,frame.Height) :
                             AnalysisRenderTextureGeometry.CalculateTargetSize(frame.Width,frame.Height,analysisLimit.x,analysisLimit.y);
                         ValidateGpuGeometry(size.x,size.y);
                         free.Target=new RenderTexture(size.x,size.y,0,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
-                        free.Target.Create();
+                    }
+                    // 只缓存本槽拥有的纹理。纹理丢失时整代退役，不能用旧地址提交。
+                    if(!free.Target.IsCreated()) {
+                        if(free.TargetPointer!=IntPtr.Zero) {
+                            closing=true; pacing=default; RetirementPump.Watch(this); return;
+                        }
+                        if(!free.Target.Create())throw new InvalidOperationException("Cannot create GPU analysis target.");
+                    }
+                    if(free.TargetPointer==IntPtr.Zero) {
+                        free.TargetPointer=free.Target.GetNativeTexturePtr();
+                        if(free.TargetPointer==IntPtr.Zero)throw new InvalidOperationException("Missing GPU analysis pointer.");
                     }
                     gpuActive=true;
                     if(!ReferenceEquals(provenanceOwner,manager)){provenanceOwner=manager;provenanceSink=manager.SetCaptureProvenance;}
                     ForwardPublicationProvenance(in frame,provenanceSink);
-                    accepted=manager.SubmitUnifiedGpuFrame(frame.Texture,free.Target,in frame,timestamp,free.Gpu);
+                    accepted=manager.SubmitUnifiedGpuFrame(frame.Texture,free.Target,free.TargetPointer,in frame,timestamp,free.Gpu);
                 } else {
                     if(!ReferenceEquals(provenanceOwner,manager)){provenanceOwner=manager;provenanceSink=manager.SetCaptureProvenance;}
                     ForwardPublicationProvenance(in frame,provenanceSink);
@@ -251,6 +322,7 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
                 }
             }
             if(accepted){
+                if(paceGpu && free.GpuPath)pacing.Accept(now,scheduling==HumanVisionGpuScheduling.RenderPriority);
                 submitted=free.GpuPath?frame.FrameId:cpuBridge.LatestQueuedFrameId;
                 if(firstSubmitted<0)firstSubmitted=submitted;
                 latest=frame.FrameId;
@@ -373,7 +445,10 @@ public sealed class HumanVisionInputAdapter:MonoBehaviour {
                 if(retirement==null&&manager!=null&&!manager.TryRetireAndroidGpuSourceCopies(out retirement))return;
                 if(retirement!=null&&!retirement.IsComplete)return;
             }
-            for(int i=0;i<slots.Length;i++)if(slots[i].Target!=null){slots[i].Target.Release();Destroy(slots[i].Target);slots[i].Target=null;}
+            for(int i=0;i<slots.Length;i++){
+                var slot=slots[i]; slot.TargetPointer=IntPtr.Zero;
+                if(slot.Target!=null){slot.Target.Release();Destroy(slot.Target);slot.Target=null;}
+            }
             retirement=null;gpuActive=false;closing=false;
         } catch(Exception error){LastError=error.Message;} // Completion errors retain owners.
     }

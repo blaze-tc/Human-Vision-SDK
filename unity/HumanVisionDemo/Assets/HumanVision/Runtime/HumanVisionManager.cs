@@ -179,11 +179,13 @@ namespace HumanVision
             }
         }
 
-        // The prepared CPU session has no Unity producer or GPU registration. Adoption is main-thread only.
+        // 工作线程只创建原生会话。图形 API 检查和 CommandBuffer 的所有权留在主线程。
         internal void AdoptPreparedSession(HumanVisionConfig requestedConfig, HumanVisionRuntimeSession prepared)
         {
             if (_session != null || prepared == null) throw new InvalidOperationException("Only an empty manager can adopt a prepared session.");
-            config = requestedConfig.Clone(); _session = prepared;
+            config = requestedConfig.Clone();
+            prepared.AttachGpuBridge();
+            _session = prepared;
             LastError = _lastLoggedError = string.Empty; _nextStatsRefreshTime = 0;
         }
 
@@ -237,10 +239,10 @@ namespace HumanVision
             try { return !(_session is HumanVisionRuntimeSession runtime) || runtime.TryRetireGpuSourceCopies(out retirement); }
             catch (Exception exception) { ReportError(exception.Message); throw; }
         }
-        internal bool SubmitUnifiedGpuFrame(Texture preview,RenderTexture target,in HumanVision.Input.HumanVisionTextureFrame frame,
+        internal bool SubmitUnifiedGpuFrame(Texture preview,RenderTexture target,IntPtr pointer,in HumanVision.Input.HumanVisionTextureFrame frame,
             long timestampUs,HumanVisionAndroidFrameCopyFence fence) {
             if(!(_session is HumanVisionRuntimeSession runtime))return false;
-            return runtime.SubmitUnifiedGpuFrame(preview,target,in frame,timestampUs,fence);
+            return runtime.SubmitUnifiedGpuFrame(preview,target,pointer,in frame,timestampUs,fence);
         }
         public bool SubmitAndroidGpuFrame(RenderTexture texture, int rotationDegrees, bool mirrored, long frameId, long timestampUs)
         {
@@ -286,6 +288,14 @@ namespace HumanVision
         {
             if (!(_session is HumanVisionRuntimeSession runtime) || !runtime.UsesDeferredControl) return null;
             _session = null; return runtime;
+        }
+
+        internal HumanVisionRuntimeSession DetachRetiredGpuSession()
+        {
+            if (!(_session is HumanVisionRuntimeSession runtime) || !runtime.UsesGpuFrames) return null;
+            runtime.ReleaseRetiredGpuBridge();
+            _session = null;
+            return runtime;
         }
 
         // Detach only admitted pure CPU sessions; all Unity/GPU registration stays on the main thread.

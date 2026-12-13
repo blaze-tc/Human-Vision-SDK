@@ -125,7 +125,10 @@ namespace HumanVision
         internal void Begin(RenderTexture texture)
         {
             if (texture == null || !texture.IsCreated()) throw new ArgumentException("GPU source texture must be created.");
-            IntPtr pointer = texture.GetNativeTexturePtr();
+            Begin(texture, texture.GetNativeTexturePtr());
+        }
+        private void Begin(RenderTexture texture, IntPtr pointer)
+        {
             if (pointer == IntPtr.Zero) throw new InvalidOperationException("Unity returned a null Vulkan texture pointer.");
             if (_leasedTexture == pointer && ReferenceEquals(_leasedSource, texture)) return;
             End();
@@ -201,12 +204,13 @@ namespace HumanVision
         internal static void NormalizeNativeRows(Texture source,RenderTexture target,HumanVision.Input.FrameRowOrigin origin)
             =>Graphics.Blit(source,target,origin==HumanVision.Input.FrameRowOrigin.UnityBottomLeft?new Vector2(1,-1):Vector2.one,
                 origin==HumanVision.Input.FrameRowOrigin.UnityBottomLeft?new Vector2(0,1):Vector2.zero);
-        internal bool SubmitCopy(Texture preview, RenderTexture target, in HumanVision.Input.HumanVisionTextureFrame frame,
+        internal bool SubmitCopy(Texture preview, RenderTexture target, IntPtr pointer, in HumanVision.Input.HumanVisionTextureFrame frame,
             long timestampUs, HumanVisionAndroidFrameCopyFence fence)
         {
-            if (_leasedTexture == IntPtr.Zero) Begin(target);
+            if (pointer == IntPtr.Zero) throw new ArgumentException("Missing GPU analysis pointer.");
+            if (_leasedTexture == IntPtr.Zero) Begin(target, pointer);
             var submission = new AndroidGpuSubmissionClockNative {
-                Size=56,Version=1,Texture=target.GetNativeTexturePtr(),Width=target.width,Height=target.height,
+                Size=56,Version=1,Texture=pointer,Width=target.width,Height=target.height,
                 FrameId=frame.FrameId,TimestampUs=timestampUs,RotationDegrees=0,Mirrored=0,
                 // Publication availability is explicitly distinct from sensor/decode time.
                 CaptureSteadyUs=RuntimeBindings.HV_RuntimeClockUs()-Math.Max(0,(long)(Time.realtimeSinceStartupAsDouble*1000000.0)-timestampUs)
@@ -272,6 +276,12 @@ namespace HumanVision
             var error = new System.Text.StringBuilder(1024);
             RuntimeBindings.HV_RuntimeGetError(_runtime, error, 1024);
             throw new HumanVisionException(operation, result, error.Length == 0 ? "Android GPU bridge failed." : error.ToString());
+        }
+        internal void ReleaseAfterRetirement()
+        {
+            if (_leasedTexture != IntPtr.Zero)
+                throw new InvalidOperationException("GPU source still in use; keep the session until retirement completes.");
+            _commands.Release();
         }
         internal void Dispose() { End(); _commands.Release(); }
     }

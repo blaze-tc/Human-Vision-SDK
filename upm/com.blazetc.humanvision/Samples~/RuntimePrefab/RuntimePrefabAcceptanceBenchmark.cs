@@ -17,7 +17,23 @@ namespace HumanVisionAcceptance
     public sealed partial class RuntimePrefabAcceptance
     {
         [Header("性能对照")]
-        [SerializeField] private Button labOpen;
+        [SerializeField] private Button labOpen, labSchedule;
+        private Text scheduleLabel;
+        private int scheduleIndex;
+        private static readonly string[] ScheduleNames = { "自适应", "仅缩图", "渲染优先", "原尺寸不限速" };
+        private bool SupportsPacing => MobileGpu && interactive != null &&
+            (startup.InputQuality == ModelInputQuality.Medium || startup.InputQuality == ModelInputQuality.High) &&
+            (startup.SourceKind != InputKind.Rtsp || interactive.Execution == HumanVisionExecutionPolicy.CompatibleUnityInput);
+
+        private void ConfigureGpuSchedule(HumanVisionSdkOptions options)
+        {
+            if (!IsAndroid || options.AccelerationMode != Kind.Graphics ||
+                options.ExecutionPolicy != HumanVisionExecutionPolicy.CompatibleUnityInput ||
+                (options.InputQuality != ModelInputQuality.Medium && options.InputQuality != ModelInputQuality.High)) return;
+            options.UseModelSizedAnalysisInput = scheduleIndex != 3;
+            options.GpuScheduling = scheduleIndex == 0 ? HumanVisionGpuScheduling.Adaptive :
+                scheduleIndex == 2 ? HumanVisionGpuScheduling.RenderPriority : HumanVisionGpuScheduling.Unrestricted;
+        }
         [SerializeField] private GameObject labDialog;
         [SerializeField] private Text labTitle, labSummary;
         [SerializeField] private Button[] labButtons;
@@ -46,6 +62,14 @@ namespace HumanVisionAcceptance
                 labDialog.SetActive(true);
                 RefreshBenchmark();
             });
+            if (labSchedule) {
+                scheduleLabel = labSchedule.GetComponentInChildren<Text>(true);
+                labSchedule.onClick.AddListener(() => {
+                    if (operating || labActive || !SupportsPacing) return;
+                    scheduleIndex = (scheduleIndex + 1) % ScheduleNames.Length;
+                    RefreshBenchmark();
+                });
+            }
             labLabels = new Text[labButtons.Length];
             for (int i = 0; i < labButtons.Length; ++i) {
                 int index = i;
@@ -116,6 +140,10 @@ namespace HumanVisionAcceptance
             labLabels[6].text = "采集 · " + labDuration[lengthIndex] + " 秒";
             labLabels[7].text = labGroups[groupIndex];
             labLabels[8].text = labOrders[orderIndex];
+            if (labSchedule && scheduleLabel) {
+                labSchedule.interactable = SupportsPacing && !labActive;
+                scheduleLabel.text = SupportsPacing ? "调度 · " + ScheduleNames[scheduleIndex] : "调度 · 兼容 GPU 中高档";
+            }
             labLabels[10].text = labActive ? "停止采集" : "开始采集";
             for (int i = 0; i < 10; i++) labButtons[i].interactable =
                 !labActive && (i != 3 || startup.SourceKind == InputKind.Rtsp) && (i != 8 || groupIndex != 0);
@@ -207,7 +235,11 @@ namespace HumanVisionAcceptance
                     }
                     UpdateActualBackend(sdk);
                     var size = sdk.AnalysisInputSize;
+                    var copy = sdk.SubmittedAnalysisInputSize;
                     var r = new PoseBenchmark.Report {
+                        gpuScheduling = MobileGpu && opt.ExecutionPolicy == HumanVisionExecutionPolicy.CompatibleUnityInput &&
+                            (level == ModelInputQuality.Medium || level == ModelInputQuality.High) ? opt.GpuScheduling.ToString() : "N/A",
+                        copyWidth = copy.x, copyHeight = copy.y,
                         utc = DateTime.UtcNow.ToString("o"), sdk = HumanVisionSdk.Version, unity = Application.unityVersion,
                         platform = Application.platform.ToString(), device = SystemInfo.deviceModel,
                         operatingSystem = SystemInfo.operatingSystem, profile = sdk.RuntimeProfile,

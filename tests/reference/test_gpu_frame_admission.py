@@ -130,7 +130,9 @@ class GpuFrameAdmissionTests(unittest.TestCase):
         self.assertIn("_gpuAdmission.Reset();", stop)
         cpu = source.split("private bool SubmitExternalCpuTexture(", 1)[1].split(
             "private bool SubmitExternalGpuTexture(", 1)[0]
-        self.assertIn("if (now < _nextLiveSubmitTime) return false;", cpu)
+        self.assertLess(cpu.index("if (!_cpuAdmission.CanSubmit(now))"), cpu.index("Graphics.Blit("))
+        self.assertLess(cpu.index("Graphics.Blit("), cpu.index("_cpuAdmission.RecordAccepted();"))
+        self.assertEqual(cpu.count("_cpuAdmission.RecordAccepted();"), 1)
         self.assertIn("_nextLiveSubmitTime = _livePendingTime + 1.0 / 30.0;", cpu)
         self.assertNotIn("_gpuAdmission", cpu)
 

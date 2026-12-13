@@ -41,9 +41,17 @@ namespace HumanVision
                     yield return null;
                 }
             }
-            var neural = manager != null ? manager.DetachNeuralRuntimeSession() : null;
-            if (neural != null) {
-                var release = Task.Run(() => neural.Dispose());
+            // 兼容 GPU 路径必须先等输入复制、源纹理和事件退役。一般由 adapter 完成；
+            // 无 adapter 的直接租约也必须拿到退役凭据，不能在渲染线程等待原生 worker。
+            if (manager != null && manager.UsesAndroidGpuFrames) {
+                HumanVisionAndroidSourceRetirement token;
+                while (!manager.TryRetireAndroidGpuSourceCopies(out token)) yield return null;
+                while (token != null && !token.IsComplete) yield return null;
+            }
+            var native = manager != null ? manager.DetachRetiredGpuSession() ?? manager.DetachNeuralRuntimeSession() : null;
+            if (native != null) {
+                // 此时会话已与 Unity 对象脱离。join、驱动资源和模型销毁在工作线程完成。
+                var release = Task.Run(() => native.Dispose());
                 while (!release.IsCompleted) yield return null;
                 if (release.IsFaulted) Debug.LogException(release.Exception.GetBaseException());
             }

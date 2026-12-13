@@ -27,7 +27,9 @@ namespace HumanVision.Demo
         }
 
         /// <summary>Validate the requested actual contract before retiring an active consumer.</summary>
-        public AnalysisContract ResolveContract(string root, string baseProfile)
+        public AnalysisContract ResolveContract(string root, string baseProfile) => ResolveContract(root, baseProfile, null);
+
+        internal AnalysisContract ResolveContract(string root, string baseProfile, HumanVisionModelInputQualities verified)
         {
             Validate();
             string profile = baseProfile;
@@ -37,7 +39,7 @@ namespace HumanVision.Demo
                 if (InputQuality != model.Quality) throw new InvalidOperationException("RK3588 NPU model quality must match its profile.");
             }
             if (baseProfile == HumanVisionModelInputQualities.AdmittedRuntimeMode) {
-                var catalog = HumanVisionModelInputQualities.Load(root);
+                var catalog = verified ?? HumanVisionModelInputQualities.Load(root);
                 var choices = catalog.ChoicesForMode(baseProfile);
                 if (choices.Length != 0) profile = catalog.ResolveQuality(baseProfile, InputQuality);
                 else if (InputQuality != ModelInputQuality.Medium)

@@ -274,18 +274,34 @@ namespace HumanVision
                 yield return HumanVisionRuntimeData.Prepare(value => root = value, value => preparationError = value);
             if (token != operation || !isActiveAndEnabled) yield break;
             AnalysisContract contract = null;
+            HumanVisionModelInputQualities verified = null;
+            string baseProfile = null;
+            SharedRecognitionSettings shared = null;
             try {
                 if (string.IsNullOrEmpty(root)) throw new InvalidOperationException(preparationError ?? "运行资源准备失败。");
-                var shared = new SharedRecognitionSettings {
+                shared = new SharedRecognitionSettings {
                     MaxBodies = candidate.Recognition.MaxBodies, UseRegions = candidate.Recognition.UseRegions,
                     Regions = candidate.Recognition.Regions, InputQuality = candidate.InputQuality, UseWindowsCpu = candidate.UseWindowsCpu,
                     AccelerationMode = candidate.AccelerationMode
                 };
-                string baseProfile = Application.platform == RuntimePlatform.Android
+                baseProfile = Application.platform == RuntimePlatform.Android
                     ? HumanVisionAndroidAccelerationSelection.ResolveInstalled(candidate.AccelerationMode, candidate.InputQuality) : shared.RuntimeProfileFor(Application.platform);
                 if (Application.platform != RuntimePlatform.Android && candidate.AccelerationMode == HumanVisionAccelerationMode.Neural)
                     throw new InvalidOperationException("Neural acceleration requires the admitted Android build and device.");
-                contract = shared.ResolveContract(root, baseProfile);
+            } catch (Exception e) { Error(e.Message); State = previousState; yield break; }
+            if (baseProfile == HumanVisionModelInputQualities.AdmittedRuntimeMode) {
+                // 文件身份未命中时会重新散列模型。保留完整校验，在停旧会话前异步完成。
+                var scan = Task.Run(() => HumanVisionModelInputQualities.Load(root));
+                while (!scan.IsCompleted && token == operation && isActiveAndEnabled) yield return null;
+                if (token != operation || !isActiveAndEnabled) {
+                    _ = scan.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                    yield break;
+                }
+                if (scan.IsFaulted) { State = previousState; Error(scan.Exception.GetBaseException().Message); yield break; }
+                verified = scan.Result;
+            }
+            try {
+                contract = shared.ResolveContract(root, baseProfile, verified);
             } catch (Exception e) { Error(e.Message); State = previousState; }
             if (contract == null) yield break;
             RtspStreamSelector.Selection stream = default;
@@ -309,6 +325,13 @@ namespace HumanVision
                         TimeoutMs = (uint)Math.Min(60000, Math.Max(1000, candidate.InputOpenTimeoutSeconds * 1000))
                     };
                 } catch (Exception e) { Error(e.Message); State = previousState; yield break; }
+            }
+            bool compatibleGpu = !independent && Application.platform == RuntimePlatform.Android &&
+                HumanVisionAndroidFrameRoute.UsesGpu(contract.ProfileId);
+            if (compatibleGpu) {
+                // Android 元数据和后端准入检查必须在主线程运行。旧会话在校验失败时继续服务。
+                try { nativeConfig.Profile = HumanVisionAndroidRuntimeSelection.ResolveProfile(contract.ProfileId); }
+                catch (Exception e) { Error(e.Message); State = previousState; yield break; }
             }
             HumanVisionStagedInitialization<HumanVisionRuntimeSession> pending = null;
             long preparedRevision = 0;
@@ -343,6 +366,23 @@ namespace HumanVision
             }
             if (token != operation || !isActiveAndEnabled) { pending?.Abandon(); if (ReferenceEquals(initialization, pending)) initialization = null; yield break; }
             State = HumanVisionSdkState.Preparing; preparedRoot = root;
+            // 全局 GPU 源只允许一个持有者，必须在旧会话彻底退出后再准备新实例。
+            if (compatibleGpu) {
+                pending = new HumanVisionStagedInitialization<HumanVisionRuntimeSession>(() =>
+                    new HumanVisionRuntimeSession(nativeConfig, nativeConfig.Profile, deferGpuBridge: true));
+                initialization = pending;
+                while (!pending.Complete && token == operation && isActiveAndEnabled) yield return null;
+                if (token != operation || !isActiveAndEnabled) {
+                    pending.Abandon();
+                    if (ReferenceEquals(initialization, pending)) initialization = null;
+                    yield break;
+                }
+                if (!string.IsNullOrEmpty(pending.Error)) {
+                    string failure = pending.Error;
+                    pending.Abandon(); initialization = null;
+                    State = HumanVisionSdkState.Error; Error("GPU initialization failed: " + failure); yield break;
+                }
+            }
             var go = new GameObject(name + " Runtime Host");
             DontDestroyOnLoad(go); host = go.AddComponent<HumanVisionSdkLifetime>();
             manager = go.AddComponent<HumanVisionManager>();
@@ -353,7 +393,18 @@ namespace HumanVision
             bool initialized;
             if (pending != null) {
                 var prepared = pending.Take(); if (ReferenceEquals(initialization, pending)) initialization = null;
-                manager.AdoptPreparedSession(nativeConfig, prepared); initialized = true;
+                string attachError = null;
+                try { manager.AdoptPreparedSession(nativeConfig, prepared); }
+                catch (Exception e) { attachError = e.Message; }
+                if (attachError != null) {
+                    // 注册失败时没有可提交的图形桥，原生句柄仍属于本次准备任务。
+                    var cleanup = Task.Run(() => prepared?.Dispose());
+                    while (!cleanup.IsCompleted) yield return null;
+                    if (cleanup.IsFaulted) Debug.LogException(cleanup.Exception.GetBaseException());
+                    if (token != operation || !isActiveAndEnabled) yield break;
+                    yield return StopSdk(); State = HumanVisionSdkState.Error; Error(attachError); yield break;
+                }
+                initialized = true;
             } else initialized = manager.TryInitialize(nativeConfig);
             if (!initialized) {
                 string error = manager.LastError;
@@ -410,7 +461,14 @@ namespace HumanVision
                     !string.Equals(stream.Address.OriginalString, candidate.Input.RtspUrl, StringComparison.Ordinal))
                     rtspSettings.Location = stream.Address.AbsoluteUri;
                 source.Open(sourceSettings);
-                if (!manager.UsesIndependentInput) bridge.BindUnifiedSource(source, splitSize);
+                if (!manager.UsesIndependentInput) {
+                    int width = compatibleGpu && contract.DetectorWidth == 0
+                        ? GpuRenderPacing.CopyWidth(contract.PoseWidth, contract.PoseHeight) : 0;
+                    // 只限制识别副本，源纹理、配对原图和拍照继续走原分辨率。
+                    var limit = width > 0 && candidate.UseModelSizedAnalysisInput
+                        ? new Vector2Int(width, width * 9 / 16) : splitSize;
+                    bridge.BindUnifiedSource(source, limit, width > 0 ? candidate.GpuScheduling : HumanVisionGpuScheduling.Unrestricted);
+                }
                 selectedRtspStream = stream;
                 if (candidate.AutoSelectRtspStream && stream.Address != null)
                     Debug.Log($"HumanVision RTSP stream: {SelectedRtspStreamLabel} probed={stream.Size.x}x{stream.Size.y} reason={stream.Reason}");

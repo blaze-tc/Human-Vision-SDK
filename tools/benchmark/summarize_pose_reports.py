@@ -7,6 +7,8 @@ from pathlib import Path
 
 KEYS = ('group','sdk','unity','platform','device','operatingSystem','profile','backend','width',
         'height','source','inputPolicy','capacity','preview','skeleton','targetFps','warmupSeconds')
+# Legacy runs have no copy geometry or GPU scheduling identity. Keep them separate.
+OPTIONAL_KEYS = ('gpuScheduling','copyWidth','copyHeight')
 RATES = dict(inferenceFps='calls', publishedFps='publications', outputFps='delivered',
              validFps='validSkeletons', gameFps='frames')
 METRICS = ('nativePrepareMs','nativeExecuteMs','nativeCopyMs','nativeTransferMs','nativeDecodeMs',
@@ -38,6 +40,8 @@ def aggregate(runs):
     values = {k:sum(row[counter] for row in runs)/seconds for k,counter in RATES.items()}
     for k in ('framesOver50Ms','framesOver100Ms','dropped'):
         values[k+'_per_second'] = sum(row[k] for row in runs)/seconds
+    values['framesOver25Ms_per_second'] = (sum(row['framesOver25Ms'] for row in runs)/seconds
+                                           if all('framesOver25Ms' in row for row in runs) else None)
     for k in METRICS:
         samples = [m for row in runs for m in row['metrics'] if m['name']==k and m['count']]
         # If an entire run lacks the metric, keep it missing rather than mixing windows.
@@ -56,7 +60,7 @@ def compare(rows):
         if token in seen:
             raise ValueError(f"Repeated result {token}")
         seen.add(token)
-        grouped[tuple(row[k] for k in KEYS)][row['flags']].append(row)
+        grouped[tuple(row.get(k) for k in KEYS + OPTIONAL_KEYS)][row['flags']].append(row)
     results = []
     for context,sets in grouped.items():
         if 1 not in sets:
@@ -66,7 +70,7 @@ def compare(rows):
             if flag == 1:
                 continue
             b = aggregate(runs)
-            item = dict(zip(KEYS,context))
+            item = dict(zip(KEYS + OPTIONAL_KEYS,context))
             item.update(flags_A=1, flags_B=flag, trials_A=len(sets[1]), trials_B=len(runs), A=a, B=b)
             for k,base in a.items():
                 direction = 1 if k in RATES else -1

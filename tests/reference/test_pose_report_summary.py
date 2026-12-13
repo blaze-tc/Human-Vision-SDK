@@ -30,7 +30,8 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(item['trials_B'], 1)
 
     def test_no_cross_configuration_merging(self):
-        for key,changed in [('group','other'),('preview',False),('profile','other'),('capacity',2),('height',448)]:
+        for key,changed in [('group','other'),('preview',False),('profile','other'),('capacity',2),('height',448),
+                            ('gpuScheduling','Adaptive'),('copyWidth',640),('copyHeight',360)]:
             rows = [self.report(1,1,100,100),self.report(2,3,150,90)]
             rows[1][key] = changed
             self.assertEqual(compare(rows), [])

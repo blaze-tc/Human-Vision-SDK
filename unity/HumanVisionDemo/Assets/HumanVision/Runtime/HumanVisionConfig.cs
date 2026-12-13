@@ -18,6 +18,9 @@ namespace HumanVision
         [Tooltip("Prepared runtime data folder. Empty selects the V1 compatibility configuration.")]
         public string RuntimeRoot;
         public string Profile = "auto";
+        [NonSerialized] internal int EvaluationFlags;
+        internal string NativeProfile => EvaluationFlags == 0 ? Profile :
+            Profile + "#bench=" + EvaluationFlags.ToString(System.Globalization.CultureInfo.InvariantCulture);
         public HumanVisionExecutionPolicy ExecutionPolicy = HumanVisionExecutionPolicy.CompatibleUnityInput;
         internal HumanVisionNativeSourceConfiguration NativeSource;
         // Deprecated V1 compatibility inputs; new applications use RuntimeRoot/Profile.

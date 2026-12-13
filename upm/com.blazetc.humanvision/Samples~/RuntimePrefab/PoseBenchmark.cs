@@ -55,6 +55,8 @@ namespace HumanVisionAcceptance
         {
             public string utc, sdk, unity, platform, device, backend, profile, source, inputPolicy, group, operatingSystem;
             public int run, flags, width, height, capacity, targetFps, warmupSeconds, frames, framesOver50Ms, framesOver100Ms;
+            public string gpuScheduling;
+            public int copyWidth, copyHeight, framesOver25Ms;
             public bool preview, skeleton;
             public long calls, publications, delivered, validSkeletons, dropped, submitted, firstFrameId, lastFrameId;
             public double seconds, inferenceFps, publishedFps, outputFps, validFps, gameFps;
@@ -126,6 +128,7 @@ namespace HumanVisionAcceptance
             if (deltaMs > 0) {
                 series[10].Add(deltaMs);
                 ++current.frames;
+                if (deltaMs > 25) ++current.framesOver25Ms;
                 if (deltaMs > 50) ++current.framesOver50Ms;
                 if (deltaMs > 100) ++current.framesOver100Ms;
             }

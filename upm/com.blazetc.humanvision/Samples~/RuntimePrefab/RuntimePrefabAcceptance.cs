@@ -143,6 +143,7 @@ namespace HumanVisionAcceptance
             diagnostics.SetInputAddress(options.SourceKind == InputKind.Rtsp ? options.Input.RtspUrl : null);
             try {
                 ConfigureInteractiveOptions(options);
+                ConfigureGpuSchedule(options);
                 options.EvaluationMode = SelectEvaluationMode(options);
                 options.Validate();
             }

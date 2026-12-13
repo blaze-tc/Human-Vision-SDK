@@ -123,15 +123,28 @@ namespace HumanVision
         internal HumanVisionRuntimeSession(HumanVisionConfig config) : this(config, config == null ? null : config.Profile)
         {
         }
-        internal HumanVisionRuntimeSession(HumanVisionConfig config, string profileId)
+        internal HumanVisionRuntimeSession(HumanVisionConfig config, string profileId, bool deferGpuBridge = false)
         {
             _config = config.Clone(); _config.Profile = profileId; _config.Validate();
             if (HeaderBytes != 72 || JointBytes != 48) throw new InvalidOperationException("Unsupported canonical ABI layout.");
             _buffer = Marshal.AllocHGlobal(BodyBytes * 8 * 2);
             try {
                 if (_config.ExecutionPolicy != HumanVisionExecutionPolicy.CompatibleUnityInput) _control = new HumanVisionRuntimeControl(_config);
-                else { _handle = Create(_config); if (UsesGpuFrames) _gpuBridge = new HumanVisionAndroidGpuFrameBridge(_handle); }
+                else { _handle = Create(_config); if (!deferGpuBridge) AttachGpuBridge(); }
             } catch { Dispose(); throw; }
+        }
+        // 仅由主线程接管已经构建的原生会话。取消时后台任务不持有 Unity 渲染对象。
+        internal void AttachGpuBridge()
+        {
+            if (UsesGpuFrames && _gpuBridge == null) _gpuBridge = new HumanVisionAndroidGpuFrameBridge(_handle);
+        }
+        internal void ReleaseRetiredGpuBridge()
+        {
+            if (_gpuBridge == null) return;
+            _gpuBridge.ReleaseAfterRetirement();
+            _gpuBridge = null;
+            _gpuSourceTexture = null;
+            RequestClose();
         }
         private static HumanVisionBody[] AllocateBodies()
         { var bodies = new HumanVisionBody[8]; for (int i = 0; i < 8; i++) bodies[i] = new HumanVisionBody(); return bodies; }
@@ -141,7 +154,7 @@ namespace HumanVision
         {
             IntPtr root = Utf8(config.RuntimeRoot), profile = IntPtr.Zero;
             try {
-                profile = Utf8(config.Profile);
+                profile = Utf8(config.NativeProfile);
                 var native = new RuntimeConfigNative { Size = (uint)Marshal.SizeOf<RuntimeConfigNative>(), Version = RuntimeBindings.Version, Root = root, Profile = profile, People = config.MaxBodies };
                 var error = new StringBuilder(2048);
                 int result = RuntimeBindings.HV_RuntimeCreate(ref native, out var handle, error, 2048);
@@ -305,10 +318,10 @@ namespace HumanVision
         }
         public bool CopyRegions(long sequence, int[] indices, out long revision)
         { revision = _native.Revision; if (sequence != ResultSequence || indices.Length < BodyCount) return false; Array.Copy(_regions, indices, BodyCount); return true; }
-        internal bool SubmitUnifiedGpuFrame(Texture preview,RenderTexture target,in HumanVision.Input.HumanVisionTextureFrame frame,
+        internal bool SubmitUnifiedGpuFrame(Texture preview,RenderTexture target,IntPtr pointer,in HumanVision.Input.HumanVisionTextureFrame frame,
             long timestampUs,HumanVisionAndroidFrameCopyFence fence) {
             if(_gpuBridge==null)throw new InvalidOperationException("The selected runtime does not accept GPU input.");
-            bool accepted=_gpuBridge.SubmitCopy(preview,target,in frame,timestampUs,fence);
+            bool accepted=_gpuBridge.SubmitCopy(preview,target,pointer,in frame,timestampUs,fence);
             if (accepted) { ++_submitted; _refreshedFrame = null; }
             return accepted;
         }
