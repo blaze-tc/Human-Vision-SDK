@@ -1,6 +1,6 @@
 # 常驻 SDK Prefab 实时预览与 Update 取点
 
-适用 SDK **0.4.3** / Input **0.1.3**。在 Unity Package Manager 的 **Human Vision SDK → Samples** 导入 **Runtime Prefab Acceptance**，打开 `RuntimePrefabAcceptance.unity`。离线安装后的场景位于 `Assets/HumanVision/Samples/RuntimePrefab`。
+适用 SDK **0.4.4** / Input **0.1.4**。在 Unity Package Manager 的 **Human Vision SDK → Samples** 导入 **Runtime Prefab Acceptance**，打开 `RuntimePrefabAcceptance.unity`。离线安装后的场景位于 `Assets/HumanVision/Samples/RuntimePrefab`。
 
 ## 连接输入和观察场景
 

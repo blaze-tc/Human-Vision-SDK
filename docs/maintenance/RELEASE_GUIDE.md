@@ -1,5 +1,9 @@
 # Unity 6.7 起的 UPM 发布签名
 
+## v0.4.4 正式版
+
+使用 `tools/package/release-044-authority.json`。SDK 0.4.4 精确依赖 Input 0.1.4。两包由同一 Unity 组织签名，沿用 0.4.3 和 0.1.3 的原生构建。公开附件仅包含 RKNN-OFF 版。RKNN-ON 同版本替代包仅在本地交付。新项目先导入 Input，再导入 SDK。旧工程同步替换两条引用并复核锁文件及缓存，移除临时热修复。详见[升级说明](../reports/2026-12-15-v044-release.md)。
+
 ## v0.4.3 正式版
 
 本版使用 `tools/package/release-043-authority.json` 核对 SDK 0.4.3 与 Input 0.1.3。正式 tgz 必须经组织签名。公开 Android 库使用 RKNN-OFF。RKNN-ON 替代包仅在本地提供，禁止上传到公开 Release。旧版命令和清单只作历史记录。

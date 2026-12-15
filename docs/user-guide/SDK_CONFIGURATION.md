@@ -1,8 +1,8 @@
 # ScriptableObject 配置与统一 API
 
-适用 SDK **0.4.3** / Input **0.1.3**。[本地 Android 完整资源部署](LOCAL_ANDROID_CPU_YOLO.md) · [公共包安装说明](../UPM_INSTALLATION.md)
+适用 SDK **0.4.4** / Input **0.1.4**。[本地 Android 完整资源部署](LOCAL_ANDROID_CPU_YOLO.md) · [公共包安装说明](../UPM_INSTALLATION.md)
 
-原生独立运行能力从 0.4.0 开始提供。0.4.3 使用配套的 Input 0.1.3 与 SDK 原生库，原生 RTSP 仍通过 `ExecutionPolicy` 显式启用。
+原生独立运行能力从 0.4.0 开始提供。0.4.4 使用配套的 Input 0.1.4 与 SDK 原生库，原生 RTSP 仍通过 `ExecutionPolicy` 显式启用。
 
 ## 最小接入
 
@@ -115,7 +115,17 @@ RGA 是后续可替换的图像服务优化，不是 NPU 获得独立输入和 w
 
 预览是独立的可丢帧消费者，不持有原生解码图像或分析槽；关闭预览不会停止识别。基础 Demo 的实时叠加将当前预览与同一来源身份下最新仍有效的骨骼显示在一起，两者可能来自不同帧；
 精确同帧模式则要求图像与骨骼的 source、generation、frame、epoch 全部匹配，二者须分别验收。
-在 0.4.3 的 Android 独立运行中，`PreviewEnabled=false` 跳过 Unity Vulkan 原图桥。启用预览后，分别检查 `PreviewError`、输入状态和 `LastError`，以区分预览、输入和 SDK 初始化故障。RK3588 启动对照见[本地诊断说明](LOCAL_ANDROID_CPU_YOLO.md#rk3588-启动排查)。
+
+Android 独立 RTSP 预览可在初始化之前设置以下字段，也可在 SDK 预设中选择。更改配置后需重新初始化。
+
+```csharp
+options.PreviewEnabled = true;
+options.RtspPreviewSize = HumanVisionRtspPreviewSize.Fit1080p;
+```
+
+`Original` 为默认值。`Fit1080p` 和 `Fit720p` 按 1920×1080 或 1280×720 等比限制预览，较小的输入不放大。该值只控制独立 RTSP 的 Vulkan 预览输出。解码仍使用原码流，识别档位和分析输入独立。需要原画照片或头像时保留 `Original`。`RuntimeDiagnostics` 中的 `[HVLive]` 会列出 `decoded`、`preview`、`limit` 及当前等待状态。
+
+在 0.4.4 的 Android 独立运行中，`PreviewEnabled=false` 跳过 Unity Vulkan 原图桥。启用预览后，分别检查 `PreviewError`、输入状态和 `LastError`，以区分预览、输入和 SDK 初始化故障。RK3588 启动对照见[本地诊断说明](LOCAL_ANDROID_CPU_YOLO.md#rk3588-启动排查)。
 原生分析缓冲未提供为 Unity 纹理时，`TryGetAnalysisInputFrame` 返回 false，使用 `SubmittedAnalysisInputSize` 查询实际分析尺寸；高清预览不会冒充分析图。
 精确同帧暂缺时不拿当前画面替代。停止请求不会在 Unity 线程等待原生退出；`StopSdk()` 等待真实退役。驱动未完成时保持资源所有权，
 可从 `RuntimeDiagnostics` 查看退役状态，不能强制卸载库或把超时当作完成。
