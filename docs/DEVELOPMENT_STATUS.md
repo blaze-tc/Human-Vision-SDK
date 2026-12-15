@@ -1,5 +1,6 @@
 ## 2026-12-15 · SDK 0.4.4 与 Input 0.1.4 发布基线
 
+- Unity 6000.7.0f1 同时在 `testables` 启用两包，发现主包两份旧测试脚本的 10 处 `GetInstanceID()` 编译错误。对象复用断言改为比较引用，诊断标识在 6.7 起使用 `GetEntityId()`。设置 `$env:HV_TEST_RUNTIME_ROOT=(Get-Location).Path` 指向含 `profiles/cpu.json` 和 `tests/testdata` 的 SDK 源码根目录，运行 `-runTests -testPlatform EditMode -testFilter "HumanVisionSkeletonObjectTests.LayerReconfigurationRetainsNestedPrefabPoolAndRestoresForegroundMask;HumanVisionSkeletonObjectTests.SixBodiesPoolAllCanonicalMeshPointsAndLineBonesAndReuseThem;NativeLiveAttachmentTests;NativePreviewOwnershipTests;PresentationPoseHistoryTests;HumanVisionIndependentRuntimeTests;NativeLiveFrameConsumerTests"`，120/120 通过，零跳过。
 - [变更与实测范围](reports/2026-12-15-v044-release.md)覆盖独立 RTSP 纹理同步恢复、预览上限和诊断。保持历史 V1 ABI 和已有原生库，Input 的原生构建记录保留 0.1.3。今后升级使用两个新包，SDK 依赖精确锁定 Input 0.1.4。此前的“本地未发布”描述各自的开发阶段。
 - 执行 `py -3 -B tools/package/package_release_snapshot.py --authority tools/package/release-044-authority.json --verify-only`，核对 781 个文件、419 个 GUID、8 个 Android 库、9 个 Windows 库和 32 个主索引文件。独立 Input 检查、原生 18/18、公开接口、架构与文档、组件目录和 Git 检出换行检查通过。架构检查沿用下文的隔离模型验证。
 - [发布流程](maintenance/RELEASE_GUIDE.md)要求双包同组织签名、干净安装、预览升级和下载哈希复核。公开包不含 RKNN 专用资源。设备数据来自变更前后相同运行逻辑的发布前候选，正式包与目标主板需要分别验收。

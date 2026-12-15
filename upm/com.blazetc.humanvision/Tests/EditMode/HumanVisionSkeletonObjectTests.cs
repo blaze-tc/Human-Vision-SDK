@@ -191,9 +191,9 @@ namespace HumanVision.Tests
                 foreground.cullingMask = (1 << 30) | (1 << 29) | 5; int originalMask = foreground.cullingMask;
                 Call(owner, "Grow", 1); Assert.That((bool)Call(owner, "EnsureComposition"), Is.True);
                 var point = Field<Transform[]>(owner, "_joints")[31]; var line = Field<LineRenderer[]>(owner, "_lines")[31];
-                int pointId = point.GetInstanceID(), lineId = line.GetInstanceID();
                 owner.renderLayer = 29; Assert.That((bool)Call(owner, "EnsureComposition"), Is.True);
-                Assert.That(point.GetInstanceID(), Is.EqualTo(pointId)); Assert.That(line.GetInstanceID(), Is.EqualTo(lineId));
+                Assert.That(Field<Transform[]>(owner, "_joints")[31], Is.SameAs(point));
+                Assert.That(Field<LineRenderer[]>(owner, "_lines")[31], Is.SameAs(line));
                 foreach (var nested in point.GetComponentsInChildren<Transform>(true)) Assert.That(nested.gameObject.layer, Is.EqualTo(29));
                 Assert.That(Field<MeshRenderer[]>(owner, "_pointRenderers")[31].enabled, Is.True);
                 Assert.That(line.enabled, Is.True); Assert.That(line.gameObject.layer, Is.EqualTo(29));
@@ -332,10 +332,9 @@ namespace HumanVision.Tests
                 Assert.That(lines.Length, Is.EqualTo(192));
                 foreach (var point in points) Assert.That(point.enabled, Is.True, "Pooled points use normal MeshRenderer rendering.");
                 foreach (var line in lines) Assert.That(line.enabled, Is.True, "Pooled bones use normal LineRenderer rendering.");
-                var pointId = points[191].GetInstanceID(); var lineId = lines[191].GetInstanceID();
                 Call(owner, "Grow", 6);
-                Assert.That(root.GetComponentsInChildren<MeshRenderer>(true)[191].GetInstanceID(), Is.EqualTo(pointId));
-                Assert.That(root.GetComponentsInChildren<LineRenderer>(true)[191].GetInstanceID(), Is.EqualTo(lineId));
+                Assert.That(root.GetComponentsInChildren<MeshRenderer>(true)[191], Is.SameAs(points[191]));
+                Assert.That(root.GetComponentsInChildren<LineRenderer>(true)[191], Is.SameAs(lines[191]));
                 owner.enabled = false;
                 foreach (var point in points) Assert.That(point.gameObject.activeSelf, Is.False);
                 foreach (var line in lines) Assert.That(line.gameObject.activeSelf, Is.False);
