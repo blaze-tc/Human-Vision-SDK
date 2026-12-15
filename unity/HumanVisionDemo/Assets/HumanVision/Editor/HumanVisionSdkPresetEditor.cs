@@ -26,7 +26,7 @@ namespace HumanVision.Editor
             int selected = -1;
             for (int i = 0; i < Widths.Length; i++) if (width.intValue == Widths[i] && height.intValue == Heights[i]) selected = i;
             EditorGUI.BeginChangeCheck();
-            int next = EditorGUILayout.Popup(new GUIContent("图像尺寸", "相机请求采集尺寸；RTSP 本地输出上限；视频使用源尺寸。"), selected, Sizes);
+            int next = EditorGUILayout.Popup(new GUIContent("图像尺寸", "相机请求采集尺寸。独立 RTSP 的识别输入另受模型设置限制。视频使用源尺寸。"), selected, Sizes);
             if (EditorGUI.EndChangeCheck() && next >= 0) { width.intValue = Widths[next]; height.intValue = Heights[next]; }
             if (selected < 0) EditorGUILayout.LabelField("已有自定义尺寸", width.intValue + " × " + height.intValue + "（选择后替换）");
             Draw(input, "RequestedFramesPerSecond", "请求输入 FPS");
@@ -35,6 +35,8 @@ namespace HumanVision.Editor
             Draw(input, "RtspUrl", "RTSP 地址（可由代码提供）");
             Draw(input, "VideoPath", "视频路径（可由代码提供）");
             Draw(options, "RtspTcp", "RTSP 使用 TCP");
+            Draw(options, "RtspPreviewSize", "Android 独立 RTSP 预览上限");
+            EditorGUILayout.HelpBox("Original 保留原画。1080p 和 720p 等比缩小彩色纹理，同帧拍照使用相同尺寸。仅在 Android 独立 RTSP 输入时生效，不改变码流和识别尺寸。", MessageType.None);
             Draw(options, "OpenInputOnInitialize", "初始化时打开输入");
             Draw(options, "InputOpenTimeoutSeconds", "输入启动超时（秒）");
             Draw(options, "RuntimeRoot", "运行资源目录（留空自动准备）");

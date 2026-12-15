@@ -22,6 +22,8 @@ if ($LASTEXITCODE) { throw '预览代码或安装依赖不一致' }
 
 5. 升级使用过业务补丁的工程时，确认清单和锁文件都已指向经验证的新配套包，排除旧 `livefix1`、嵌入包和离线源码重复加载。重新执行实际项目编译、预览、同帧原图拍照、重连和退出重入。对 Git UPM 核实两包的不可变提交及解析后的源码，对离线包核实 `Assets/HumanVisionInput/Runtime/NativeLiveFrameConsumer.cs`。上面的 tarball 检查不覆盖这两种安装形式。
 6. 在目标机提供与故障版本相同的 4K 输入。记录独立的 Unity 呈现间隔、原画序号增量、分析发布和推理新结果。中途开启日志导出，确认 `statistics` 带有 `[HVLive]` 和 `sparePumps`。帧龄、较长帧间隔和头像成功率都要复核，不能只看平均帧率。
+7. 对照[Android Vulkan 预览尺寸与故障定位](../reports/2026-12-15-rtsp-vulkan-preview-size.md)，用上一版保存的配置验证默认原画，再用同一条 4K 流分别验收 1080p、720p。每次重新打开输入，核对 `limit`、`decoded`、`preview`、Unity 纹理和同帧照片尺寸。分析尺寸、识别档位及输入流应保持一致。关闭预览时确认推理仍能推进。分开报告 GPU 转换耗时、预览新帧、骨骼新结果及帧间隔。手机和 RK3588 各自保留原画对照。
+8. 运行 `py -3 -B tests/reference/test_rtsp_preview_log.py -v`。对每个现场会话单独运行 `py -3 -B tools/test/analyze_rtsp_preview_log.py "<diagnostics-0.log>"`。如有持续超时、画面停留而骨骼前进或解码前进但预览未发布，查同一来源和代次的 `[HVLive]`、错误及回收计数。未解释的停顿应在升级前复现并纳入回归。旧日志缺少等待字段时应明确证据止于哪一步。
 
 ## 发布前准备
 

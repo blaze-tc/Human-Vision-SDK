@@ -7,6 +7,50 @@ namespace HumanVision.Tests
 {
     public sealed class NativeLiveAttachmentTests
     {
+        [Test] public void OldSettingsKeepOriginalAndUnknownLimitsAreRejectedBeforeOpening()
+        {
+            var saved = JsonUtility.FromJson<HumanVisionSettingsData>("{\"Version\":1}");
+            Assert.AreEqual(HumanVisionRtspPreviewSize.Original, saved.RtspPreviewSize);
+            var options = new HumanVisionSdkOptions();
+            Assert.AreEqual(HumanVisionRtspPreviewSize.Original, options.RtspPreviewSize);
+            options.RtspPreviewSize = (HumanVisionRtspPreviewSize)99;
+            Assert.Throws<System.ArgumentException>(() => options.Validate());
+            var invalid = HumanVisionSettingsData.FromOptions(options);
+            Assert.Throws<System.ArgumentException>(() => invalid.Validate());
+        }
+        [TestCase(HumanVisionRtspPreviewSize.Original, 0, 0)]
+        [TestCase(HumanVisionRtspPreviewSize.Fit1080p, 1920, 1080)]
+        [TestCase(HumanVisionRtspPreviewSize.Fit720p, 1280, 720)]
+        public void OnlyLiveTargetsUseTheExplicitLimitAcrossRetryAndSettingsRoundTrip(
+            HumanVisionRtspPreviewSize size, int width, int height)
+        {
+            var options = new HumanVisionSdkOptions { SourceKind = InputKind.Rtsp, RtspPreviewSize = size };
+            options.Input.RtspUrl = "rtsp://localhost/main";
+            options.Input.RequestedWidth = 640;
+            options.Input.RequestedHeight = 360;
+            var saved = HumanVisionSettingsData.FromOptions(options.Clone()).Clone();
+            saved.Validate();
+            var applied = saved.ToOptions();
+            applied.ExecutionPolicy = HumanVisionExecutionPolicy.IndependentRequired;
+            applied.Validate();
+            Assert.AreEqual(size, applied.RtspPreviewSize);
+            Assert.AreEqual(options.Input.RtspUrl, HumanVisionSdk.OriginalRtspStream(applied).Address.OriginalString);
+            Assert.AreEqual(640, applied.Input.RequestedWidth);
+            Assert.AreEqual(360, applied.Input.RequestedHeight);
+            var go = new GameObject("live limits");
+            var source = go.AddComponent<HumanVisionNativeFrameSource>();
+            var provider = new Provider();
+            try {
+                source.ConfigureLive(provider, applied);
+                applied.RtspPreviewSize = HumanVisionRtspPreviewSize.Original;
+                source.Tick(); source.Tick();
+                Assert.AreEqual(3, provider.Calls);
+                Assert.AreEqual(width, provider.Width);
+                Assert.AreEqual(height, provider.Height);
+                StringAssert.Contains("limit=" + (width == 0 ? "original" : width + "x" + height),
+                    source.AppendLiveDiagnostics("runtime"));
+            } finally { source.Close(); source.Tick(); Object.DestroyImmediate(go); }
+        }
         [Test] public void OnlyKnownCpuImageServiceMapsLegacyNoDataToUnsupported() {
             Assert.AreEqual(RuntimeControlBindings.Unsupported, HumanVisionRuntimeControl.DecoderStatus(RuntimeControlBindings.NoData, "native-cpu-rgba"));
             Assert.AreEqual(RuntimeControlBindings.NoData, HumanVisionRuntimeControl.DecoderStatus(RuntimeControlBindings.NoData, "native-vulkan"));
@@ -150,6 +194,8 @@ namespace HumanVision.Tests
                 StringAssert.StartsWith("runtime\n[HVLive] source=77 generation=1 target=1 last=1 ",text);
                 StringAssert.Contains("slots=1,0,0 ",text);
                 StringAssert.Contains("pending=False",text);
+                StringAssert.Contains("decoded=1920x1080 preview=4x2",text);
+                StringAssert.Contains("limit=original",text);
                 StringAssert.DoesNotContain("rtsp://",text);
                 Assert.IsEmpty(source.PreviewError);
                 Assert.AreEqual(1,provider.Creates);

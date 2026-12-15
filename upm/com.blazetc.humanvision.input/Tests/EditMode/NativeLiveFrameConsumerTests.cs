@@ -159,6 +159,14 @@ private sealed class Backend:INativeLiveConsumerApi {
    atEnd = previous;
    int armsBeforeReport = fence.Arms, pumpsBeforeReport = backend.Pumps;
    string report = consumer.GetLiveDiagnostics();
+   StringAssert.IsMatch("polls=[1-9][0-9]* published=[1-9][0-9]*", report);
+   if (mode == "no-data") StringAssert.Contains("wait=poll",report);
+   if (mode == "release-busy") StringAssert.Contains("wait=return",report);
+   if (mode == "copy-held") StringAssert.Contains("wait=copy",report);
+   if (mode == "pending") StringAssert.Contains("wait=completion",report);
+   if (mode == "no-render") StringAssert.Contains("wait=render",report);
+   if (mode == "never-accept") StringAssert.Contains("wait=submit",report);
+   if (mode == "always-retry") StringAssert.Contains("wait=retry",report);
    StringAssert.Contains("[HVLive] source=77 generation=1 target=1 last=" + atEnd + " ", report);
    if (diagnostic != null) StringAssert.IsMatch(diagnostic, report);
    bool sustained = mode == "no-tail" || mode == "refused-tail" || mode == "retry-tail";

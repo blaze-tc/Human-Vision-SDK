@@ -65,13 +65,30 @@ namespace HumanVision.Demo
         internal string AppendLiveDiagnostics(string runtime)
         {
             var snapshot = live?.GetLiveDiagnostics();
-            return string.IsNullOrEmpty(snapshot) ? runtime : runtime + "\n" + snapshot;
+            if (!realtime || liveConfig.Enabled == 0) return runtime;
+            string limit = liveConfig.MaxWidth == 0 ? "original" : $"{liveConfig.MaxWidth}x{liveConfig.MaxHeight}";
+            if (string.IsNullOrEmpty(snapshot)) {
+                string state = liveAttachPending ? "attaching" : live == null ? "attachFailed" : "legacy";
+                return $"{runtime}\n[HVLive] state={state} limit={limit}";
+            }
+            return $"{runtime}\n{snapshot} limit={limit}";
         }
-        internal void Configure(HumanVisionManager owner, bool preview, bool mirrored, int requestedWidth, int requestedHeight)
+        internal void Configure(HumanVisionManager owner, HumanVisionSdkOptions options)
         {
-            Configure(owner, preview, mirrored);
+            Configure(owner, options.PreviewEnabled, options.Input.Mirror);
             if (Application.platform != RuntimePlatform.Android) return;
-            ConfigureLive(new ManagerLiveAttachment(owner), preview, mirrored, 0, 0);
+            ConfigureLive(new ManagerLiveAttachment(owner), options);
+        }
+        internal void ConfigureLive(INativeLiveAttachmentProvider provider, HumanVisionSdkOptions options)
+        {
+            // Only the Vulkan output branch receives the cap. RequestedWidth/Height belong to analysis.
+            Vector2Int limit = options.RtspPreviewSize switch {
+                HumanVisionRtspPreviewSize.Original => Vector2Int.zero,
+                HumanVisionRtspPreviewSize.Fit1080p => new Vector2Int(1920, 1080),
+                HumanVisionRtspPreviewSize.Fit720p => new Vector2Int(1280, 720),
+                _ => throw new ArgumentOutOfRangeException(nameof(options.RtspPreviewSize))
+            };
+            ConfigureLive(provider, options.PreviewEnabled, options.Input.Mirror, limit.x, limit.y);
         }
         internal void ConfigureLive(INativeLiveAttachmentProvider provider, bool preview, bool mirrored, int requestedWidth, int requestedHeight)
         {

@@ -1,3 +1,11 @@
+## 2026-12-15 · Android 独立 RTSP 的 Vulkan 彩色纹理上限（本地未发布）
+
+- 新增 `HumanVisionSdkOptions.RtspPreviewSize`，旧配置保留原画，可显式选择等比的 1080p、720p。沿用现有原生接口，在采样时按目标尺寸生成纹理。RTSP 码流、4K 解码、分析与模型尺寸、纹理安全回收不变。同帧照片和基于该纹理的头像会跟随降档。具体用法、数据、限制和完整命令见[验证报告](reports/2026-12-15-rtsp-vulkan-preview-size.md)。
+- 一加 9 Pro 上使用 Human-Vision-SDK-Test 的隔离场景和 `Exercise-11-2.mp4`。普通版每档两轮，原画 / 1080p / 720p 的 Unity 更新为 34.10 / 57.08 / 59.29 次每秒，实际取到的预览新帧为 13.37 / 20.08 / 22.35 次每秒，原生新结果为 18.16 / 19.66 / 19.28 次每秒。四分区、最多检测到三人。RK3588 实机仍需单独验收。
+- 另用计时版反向复验，共 3603 个有效 GPU 样本。预览转换及相关同步中位数为 1.7478 / 0.4448 / 0.2310 ms，含拷贝为 2.7107 / 0.6512 / 0.3174 ms。手机升温后两种降档仍缩短 GPU 时间，Unity 更新率下降。两份 APK 共验证 12/12 次同帧照片，399 条同步状态实际写入两次完整运行的诊断文件。已清理手机测试应用和专用端口转发。
+- 复核客户 13 个会话。0.4.1 的 3 个 4K 会话中，110 次连续可见比较全部前进。0.4.3 两个会话有 4 次相邻比较画面不变、骨骼前进，长会话 508 个相邻区间均为原生发布继续且消费者超时。增加 `[HVLive]` 的尺寸、轮询、交付和等待状态。运行 `py -3 -B tools/test/analyze_rtsp_preview_log.py "$session/diagnostics-0.log"`，`$session` 逐个指向现场会话目录。
+- 运行 `py -3 -B tests/reference/test_rtsp_preview_log.py -v` 通过 7/7。Unity 定向 118/118、Input EditMode 131/131、PlayMode 18/18、Android Player 三程序集、两份测试 APK 构建、原生 18/18、打包 73/73、导出 9/9、GPU 调度与提交 6/6 均通过。使用 `$p = (Resolve-Path .codex/preview-sync-20261215/preview-size).Path`，执行 `py -3 -B tools/package/check_preview_upgrade.py --project "$p/Installed"` 和 `py -3 -B "$p/../prove.py" "$p"`，确认安装内容与本地未签名归档一致。原 0.4.3 发布清单拒绝新字节。原工程和历史发行物保持不变。
+
 ## 2026-12-15 · RTSP 原画恢复节奏与晚启动诊断（本地未发布）
 
 - 续接首轮修复 `029de4f`。只有连续两次补交都在下一次渲染后的下一帧观察到匹配完成凭据，才尝试用空闲第三槽提前复制。桌面测试中始终尝试提前复制会拉长换图间隔 P95，故在完成跨多帧时保留原调度。无额外纹理、无强行回收、无 GPU 阻塞等待。保持正常路径和 5 秒采样完成期限。主 SDK 的 `RuntimeDiagnostics` 按需附加 `[HVLive]`，同步仓库自带 Unity Demo 镜像，扩展升级哈希校验。详见[现场日志、两组实流对照、命令与验收边界](reports/2026-12-15-rtsp-preview-cadence.md)。

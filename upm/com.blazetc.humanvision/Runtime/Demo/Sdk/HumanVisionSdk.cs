@@ -444,8 +444,7 @@ namespace HumanVision
                 if (manager.UsesIndependentInput) {
                     var nativeSource = go.AddComponent<HumanVisionNativeFrameSource>();
                     nativeSource.LiveTimeoutUs = (long)Math.Min(60000, Math.Max(1000, candidate.InputOpenTimeoutSeconds * 1000)) * 1000L;
-                    nativeSource.Configure(manager, candidate.PreviewEnabled, candidate.Input.Mirror,
-                        candidate.Input.RequestedWidth, candidate.Input.RequestedHeight); source = nativeSource;
+                    nativeSource.Configure(manager, candidate); source = nativeSource;
                 } else switch (candidate.SourceKind) {
                     case InputKind.WebCamera: source = go.AddComponent<WebCameraFrameSource>(); break;
                     case InputKind.Video: source = go.AddComponent<VideoFrameSource>(); break;

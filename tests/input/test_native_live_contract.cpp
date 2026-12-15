@@ -35,6 +35,12 @@ int main() {
   // Zero bounds mean the actual visible crop, never a model or 1080p cap.
   CHECK(FitNativeLive(1920,1080,0,0,0,fit) && fit.width==1920 && fit.height==1080);
   CHECK(FitNativeLive(3840,2160,0,0,0,fit) && fit.width==3840 && fit.height==2160);
+  // Apply the limit only to the Vulkan live branch. Preserve aspect and never upscale.
+  CHECK(FitNativeLive(3840,2160,0,1920,1080,fit) && fit.width==1920 && fit.height==1080);
+  CHECK(FitNativeLive(3840,2160,0,1280,720,fit) && fit.width==1280 && fit.height==720);
+  CHECK(FitNativeLive(2048,1536,0,1280,720,fit) && fit.width==960 && fit.height==720);
+  CHECK(FitNativeLive(2048,1536,90,1280,720,fit) && fit.width==540 && fit.height==720);
+  CHECK(FitNativeLive(640,360,0,1920,1080,fit) && fit.width==640 && fit.height==360);
   CHECK(FitNativeLive(4096,2160,0,0,0,fit) && fit.width==4096 && fit.height==2160);
   CHECK(FitNativeLive(1920,1080,90,0,0,fit) && fit.width==1080 && fit.height==1920);
   CHECK(!FitNativeLive(7680,4320,0,0,0,fit)); // Explicit unsupported; never downsample original mode.

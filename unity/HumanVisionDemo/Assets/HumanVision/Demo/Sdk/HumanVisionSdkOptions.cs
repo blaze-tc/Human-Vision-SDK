@@ -19,6 +19,12 @@ namespace HumanVision
         Adaptive = 0, Unrestricted = 1, RenderPriority = 2
     }
 
+    /// <summary>Android 独立 RTSP 预览的输出上限。保持宽高比，不放大，不影响解码和识别。</summary>
+    public enum HumanVisionRtspPreviewSize
+    {
+        Original = 0, Fit1080p = 1, Fit720p = 2
+    }
+
     /// <summary>总控启动配置。配置是草稿；Configuration 和 ActiveConfiguration 均返回独立副本。</summary>
     [Serializable]
     public sealed class HumanVisionSdkOptions
@@ -35,6 +41,9 @@ namespace HumanVision
         public HumanVisionExecutionPolicy ExecutionPolicy = HumanVisionExecutionPolicy.CompatibleUnityInput;
         /// <summary>Best-effort native preview is optional and never owns the analysis input.</summary>
         public bool PreviewEnabled = true;
+        /// <summary>仅 Android 独立 RTSP 生效。彩色取图和同帧拍照都使用该预览尺寸。</summary>
+        [Tooltip("Android 独立 RTSP 彩色纹理上限，含同帧拍照。Original 保留原画。")]
+        public HumanVisionRtspPreviewSize RtspPreviewSize;
         /// <summary>保留的选流偏好。SDK 普通 RTSP 原图预览始终使用显式填写的码流地址，不静默替换为较小子码流。</summary>
         public bool AutoSelectRtspStream;
         /// <summary>Windows 默认 CPU；关闭时使用已有 GPU 配置。</summary>
@@ -50,7 +59,7 @@ namespace HumanVision
         [NonSerialized] public HumanVisionEvaluationMode EvaluationMode;
         /// <summary>默认初始化后打开输入；关闭可只准备 Runtime，然后手动配置输入。</summary>
         public bool OpenInputOnInitialize = true;
-        /// <summary>Limit supported internal recognition transports to model size; public RTSP color/live output remains source-original.</summary>
+        /// <summary>Limit supported internal recognition transports to model size independently of the preview.</summary>
         public bool UseModelSizedAnalysisInput;
         /// <summary>仅控制 GPU 分析副本提交节奏。默认自适应，可显式选择不限速或渲染优先。</summary>
         public HumanVisionGpuScheduling GpuScheduling;
@@ -70,6 +79,7 @@ namespace HumanVision
             if (Recognition == null || Input == null || !Enum.IsDefined(typeof(InputKind), SourceKind) ||
                 !Enum.IsDefined(typeof(ModelInputQuality), InputQuality) || !Enum.IsDefined(typeof(HumanVisionAccelerationMode), AccelerationMode) ||
                 !Enum.IsDefined(typeof(HumanVisionGpuScheduling), GpuScheduling) ||
+                !Enum.IsDefined(typeof(HumanVisionRtspPreviewSize), RtspPreviewSize) ||
                 !Enum.IsDefined(typeof(HumanVisionExecutionPolicy), ExecutionPolicy))
                 throw new ArgumentException("识别配置、输入配置或输入类型无效。");
             Recognition.Validate(); Input.Validate();

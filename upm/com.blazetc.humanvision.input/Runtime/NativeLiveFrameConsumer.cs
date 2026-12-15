@@ -144,6 +144,8 @@ namespace HumanVision.Input
         private int sparePumps;
         private int lastAttemptFrame, lastAttemptRender;
         private int tailCalls, missedTails, deferredAttempts, recovered, submitBusy, samplingRetries, releaseBusy;
+        private long polls, publications;
+        private int retriesAtPublish, refusedAtPublish;
         private int lastFrame, lastRender, reportedAttempts;
         private long lastRenderUs, nextWarningUs;
         private int bindRetries;
@@ -276,6 +278,7 @@ namespace HumanVision.Input
                 }
                 if (geometry.Generation == 0) Allocate(next);
                 if (bindPending && !TryBind()) return;
+                ++polls;
                 if (api.TryPoll(after, out var frame)) Publish(frame);
                 ReleaseUnusedSlots();
                 PumpNativeFrames();
@@ -341,6 +344,9 @@ namespace HumanVision.Input
                 frame.ColorSpace == 1 ? FrameColorSpace.Srgb : FrameColorSpace.Unknown, FrameTimestampKind.LocalDecode, slot.Token,
                 frame.DecodedTimestampUs, FrameClockDomain.SourceLocalMonotonic, frame.ClockId);
             latest = (int)frame.Slot; after = frame.Sequence; publicationUs = NowUs;
+            ++publications;
+            retriesAtPublish = samplingRetries;
+            refusedAtPublish = submitBusy;
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             Trace(10, slot);
 #endif
@@ -516,6 +522,23 @@ namespace HumanVision.Input
 
         // The host can start logging after a stall. Sample the existing counters
         // on demand without borrowing a texture or driving the producer.
+        // Describe observed back pressure only. Never advance sampling or change slot ownership here.
+        private string DiagnosticWait(long now, int copies, int returning)
+        {
+            if (samplingPending && now - samplingSince >= 2000000) return "completion";
+            if (failed) return "failed";
+            if (retiringTargets || closing) return "retire";
+            if (!geometryReady) return "geometry";
+            if (bindPending) return "bind";
+            if (after == 0) return "firstFrame";
+            if (now - publicationUs < 2000000) return "none";
+            if (submitsOnRender && lastRenderUs != 0 && now - lastRenderUs >= 2000000) return "render";
+            if (returning != 0) return "return";
+            if (copies != 0) return "copy";
+            if (samplingRetries != retriesAtPublish) return "retry";
+            if (submitBusy != refusedAtPublish) return "submit";
+            return samplingPending ? "completion" : "poll";
+        }
         internal string GetLiveDiagnostics()
         {
             long now = NowUs;
@@ -532,7 +555,9 @@ namespace HumanVision.Input
                 $"missedTail={missedTails} submitBusy={submitBusy} retry={samplingRetries} pending={samplingPending} " +
                 $"pendingMs={(samplingPending ? (now - samplingSince) / 1000 : 0)} releaseBusy={releaseBusy} returning={returning} " +
                 $"copyHeld={copies} held={held} slots={slots[0].Sequence},{slots[1].Sequence},{slots[2].Sequence} " +
-                $"deferred={deferredAttempts} recovered={recovered} sparePumps={sparePumps} retiring={retiringTargets}";
+                $"deferred={deferredAttempts} recovered={recovered} sparePumps={sparePumps} retiring={retiringTargets} " +
+                $"decoded={geometry.SourceWidth}x{geometry.SourceHeight} preview={geometry.Width}x{geometry.Height} " +
+                $"polls={polls} published={publications} wait={DiagnosticWait(now, copies, returning)}";
         }
 
         private void ReleaseUnusedSlots()

@@ -58,6 +58,17 @@ class PreviewUpgradeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'HumanVisionNativeFrameSource'):
             upgrade.check(self.project, self.root)
 
+    def test_preview_limit_and_persisted_settings_must_upgrade_together(self):
+        for relative in ('Runtime/Demo/Sdk/HumanVisionSdkOptions.cs',
+                         'Runtime/Demo/Settings/HumanVisionSettingsData.cs'):
+            with self.subTest(relative=relative):
+                path = self.installed(upgrade.SDK) / relative
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text('old')
+                with self.assertRaisesRegex(ValueError, path.stem):
+                    upgrade.check(self.project, self.root)
+                path.write_bytes((self.root / 'upm' / upgrade.SDK / relative).read_bytes())
+
     def test_stale_local_index_stops_unsigned_export(self):
         source = self.root / 'upm' / upgrade.INPUT
         (source / 'Runtime/NativeLiveFrameConsumer.cs').write_text('revised')

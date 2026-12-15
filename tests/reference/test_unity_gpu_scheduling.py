@@ -55,6 +55,7 @@ class UnityGpuSchedulingTests(unittest.TestCase):
     def test_runtime_mirrors(self):
         demo = ROOT / "unity/HumanVisionDemo/Assets/HumanVision"
         for path in (ADAPTER, DEMO / "VideoPlayerFrameSource.cs", DEMO / "Input/SharedRecognitionSettings.cs",
+                     DEMO / "Settings/HumanVisionSettingsData.cs", PACKAGE / "Editor/HumanVisionSdkPresetEditor.cs",
                      DEMO / "Input/HumanVisionNativeFrameSource.cs",
                      DEMO / "Sdk/HumanVisionSdk.cs", DEMO / "Sdk/HumanVisionSdkOptions.cs",
                      DEMO / "Sdk/HumanVisionSdkLifetime.cs", RUNTIME / "HumanVisionRuntimeSession.cs",
