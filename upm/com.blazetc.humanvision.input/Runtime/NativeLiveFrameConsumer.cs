@@ -140,9 +140,11 @@ namespace HumanVision.Input
         private bool samplingPending, samplingFailed, geometryReady, closeSent, retireSent;
         private long samplingSince;
         private bool deferredPending;
+        private bool previousQuickRecovery, recoveryCompleted;
+        private int sparePumps;
         private int lastAttemptFrame, lastAttemptRender;
         private int tailCalls, missedTails, deferredAttempts, recovered, submitBusy, samplingRetries, releaseBusy;
-        private int lastRender, reportedAttempts;
+        private int lastFrame, lastRender, reportedAttempts;
         private long lastRenderUs, nextWarningUs;
         private int bindRetries;
         private bool bindPending;
@@ -289,6 +291,7 @@ namespace HumanVision.Input
             if (next.Generation == 0 || next.Width == 0 || next.Height == 0 || next.Width > 4096 || next.Height > 4096)
                 throw new InvalidOperationException("Realtime preview geometry is invalid.");
             geometry = next; ++targetGeneration;
+            previousQuickRecovery = recoveryCompleted = false;
             for (int i = 0; i < 3; i++) {
                 int index = i;
                 var descriptor = new RenderTextureDescriptor((int)next.Width, (int)next.Height) {
@@ -377,7 +380,7 @@ namespace HumanVision.Input
             // A refused request and a fast Retry both consume this opportunity.
             // Tick and the retirement pump can run repeatedly in one frame.
             bool canRetry = deferredAttempts == 0 || (frame != lastAttemptFrame && rendered != lastAttemptRender);
-            bool reserved = false, submit = false, missedTail = false;
+            bool reserved = false, submit = false, missedTail = false, newlyDeferred = false;
             for (int i = 0; i < slots.Length; i++)
             {
                 var slot = slots[i];
@@ -388,6 +391,7 @@ namespace HumanVision.Input
                     // Start at retirement, not at the last borrow. A RawImage may
                     // still use the previous texture until this frame draws.
                     if (!slot.Deferred.Matches(slot)) {
+                        newlyDeferred = true;
                         slot.Deferred = new SamplingTicket(slot);
                         slot.DeferredFrame = frame;
                         slot.DeferredRender = rendered;
@@ -400,6 +404,19 @@ namespace HumanVision.Input
                 }
                 slot.Submitted = new SamplingTicket(slot);
                 submit = true;
+            }
+            // Only use the spare after two matching completions observed on
+            // the immediately following render. A slower queue needs the slack.
+            // Frame counters bound producer work, never certify a borrow.
+            if (deferred && recoveryCompleted) {
+                recoveryCompleted = false;
+                bool quick = frame == unchecked(lastAttemptFrame + 1) && rendered == unchecked(lastAttemptRender + 1);
+                bool canFill = previousQuickRecovery && quick;
+                previousQuickRecovery = quick;
+                if (canFill && newlyDeferred && !submit && CanFillSpareTarget()) {
+                    ++sparePumps;
+                    return false;
+                }
             }
             if (submit) {
                 if (deferred) {
@@ -424,6 +441,19 @@ namespace HumanVision.Input
                     if (slot.Submitted.Matches(slot)) Trace(14, slot);
 #endif
             return reserved;
+        }
+
+        private bool CanFillSpareTarget()
+        {
+            if (closing || retiringTargets || latest < 0 || protectedSlot >= 0 || candidate >= 0) return false;
+            bool spare = false;
+            foreach (var slot in slots) {
+                if (slot.Sequence == 0) spare = true;
+                else if (slot.ReturnBusy || retirement.HasPendingCopies(slot.Texture)) return false;
+            }
+            // The native slot ledger makes the final decision, including any
+            // writes that Unity has not yet acquired.
+            return spare;
         }
 
         private void PollSamplingFence()
@@ -455,7 +485,9 @@ namespace HumanVision.Input
                     Trace(8, slot);
 #endif
                 }
-            if (matched && deferredPending) ++recovered;
+            recoveryCompleted = matched && deferredPending;
+            if (recoveryCompleted) ++recovered;
+            else previousQuickRecovery = false;
         }
 
         private void PumpNativeFrames()
@@ -473,11 +505,20 @@ namespace HumanVision.Input
         private void ReportPreviewPressure(int frame, int rendered)
         {
             long now = NowUs;
+            lastFrame = frame;
             if (lastRender != rendered || lastRenderUs == 0) { lastRender = rendered; lastRenderUs = now; }
             if (after == 0 || now < nextWarningUs ||
                 (now - publicationUs < 2000000 && deferredAttempts - reportedAttempts < 3)) return;
             nextWarningUs = now + 15000000;
             reportedAttempts = deferredAttempts;
+            Debug.LogWarning(GetLiveDiagnostics());
+        }
+
+        // The host can start logging after a stall. Sample the existing counters
+        // on demand without borrowing a texture or driving the producer.
+        internal string GetLiveDiagnostics()
+        {
+            long now = NowUs;
             int copies = 0, returning = 0, held = 0;
             foreach (var slot in slots) {
                 if (slot.Sequence == 0) continue;
@@ -486,12 +527,12 @@ namespace HumanVision.Input
                 if (slot.ReturnBusy) ++returning;
             }
             // Numeric identities only. Never include a source URL or backend error.
-            Debug.LogWarning($"[HVLive] source={sourceId} generation={geometry.Generation} target={targetGeneration} last={after} " +
-                $"ageMs={(now - publicationUs) / 1000} frame={frame} rendered={rendered} renderIdleMs={(now - lastRenderUs) / 1000} tail={tailCalls} " +
+            return $"[HVLive] source={sourceId} generation={geometry.Generation} target={targetGeneration} last={after} " +
+                $"ageMs={(after == 0 ? -1 : (now - publicationUs) / 1000)} frame={lastFrame} rendered={lastRender} renderIdleMs={(lastRenderUs == 0 ? -1 : (now - lastRenderUs) / 1000)} tail={tailCalls} " +
                 $"missedTail={missedTails} submitBusy={submitBusy} retry={samplingRetries} pending={samplingPending} " +
                 $"pendingMs={(samplingPending ? (now - samplingSince) / 1000 : 0)} releaseBusy={releaseBusy} returning={returning} " +
                 $"copyHeld={copies} held={held} slots={slots[0].Sequence},{slots[1].Sequence},{slots[2].Sequence} " +
-                $"deferred={deferredAttempts} recovered={recovered} retiring={retiringTargets}");
+                $"deferred={deferredAttempts} recovered={recovered} sparePumps={sparePumps} retiring={retiringTargets}";
         }
 
         private void ReleaseUnusedSlots()

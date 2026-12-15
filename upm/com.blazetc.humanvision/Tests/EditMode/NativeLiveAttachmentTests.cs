@@ -138,6 +138,23 @@ namespace HumanVision.Tests
                 Assert.That(source.PreviewError,Is.Empty);Assert.That(source.State,Is.EqualTo(InputSourceState.Streaming));
             } finally { source.Close();source.Tick();Object.DestroyImmediate(go); }
         }
+        [Test] public void ASessionOpenedAfterTheStallCanReadLiveProgressWithoutBorrowing() {
+            var go = new GameObject("late diagnostics");
+            var source = go.AddComponent<HumanVisionNativeFrameSource>();
+            var provider = new Provider {BusyUntil = 0, WithImage = true};
+            try {
+                Assert.AreEqual("runtime",source.AppendLiveDiagnostics("runtime"));
+                source.ConfigureLive(provider,true,false,0,0);
+                source.Tick();
+                string text=source.AppendLiveDiagnostics("runtime");
+                StringAssert.StartsWith("runtime\n[HVLive] source=77 generation=1 target=1 last=1 ",text);
+                StringAssert.Contains("slots=1,0,0 ",text);
+                StringAssert.Contains("pending=False",text);
+                StringAssert.DoesNotContain("rtsp://",text);
+                Assert.IsEmpty(source.PreviewError);
+                Assert.AreEqual(1,provider.Creates);
+            } finally { source.Close(); source.Tick(); Object.DestroyImmediate(go); }
+        }
         [Test] public void OriginalLiveZeroBoundsReachTheExistingDecoderUnchanged() {
             var go = new GameObject("original live attach"); var source = go.AddComponent<HumanVisionNativeFrameSource>(); var provider = new Provider { BusyUntil = 0 };
             try {

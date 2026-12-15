@@ -15,7 +15,10 @@ PREVIEW_FILES = {
     INPUT: ('Runtime/NativeLiveFrameConsumer.cs',
             'Tests/EditMode/NativeLiveFrameConsumerTests.cs',
             'Tests/PlayMode/NativeLiveDefaultSamplingFenceTests.cs'),
-    SDK: ('Runtime/Demo/Input/RuntimeLivePreviewConsumer.cs',),
+    SDK: ('Runtime/Demo/Input/RuntimeLivePreviewConsumer.cs',
+          'Runtime/Demo/Input/HumanVisionNativeFrameSource.cs',
+          'Runtime/Demo/Sdk/HumanVisionSdk.cs',
+          'Tests/EditMode/NativeLiveAttachmentTests.cs'),
 }
 
 

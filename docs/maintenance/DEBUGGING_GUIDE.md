@@ -22,7 +22,7 @@ Device sensor availability is reported with each reading. [Demo instructions](..
 
 按同一 source、generation、配置代次对齐解码计数、分析发布、原画发布、推理新结果、Unity 呈现的图像帧与骨骼来源帧。原画发布增长只证明生产端有输出。拍照还要逐项核对匹配原画、拷贝租约、完成通知和保存结果。只看某一个固定帧号无法定位故障。
 
-含本次修复的 Input 在已发布纹理停滞约 2 秒，或新增至少 3 次延后提交尝试时输出 `[HVLive]`，同一消费者两次警告至少间隔 15 秒。结合 `source`、`generation`、`target`、`last`、`ageMs` 和各槽序列 `slots` 阅读。计数在该消费者生命周期内累计，比较相邻采样的增量。
+含本次修复的 Input 在已发布纹理停滞约 2 秒，或新增至少 3 次延后提交尝试时输出 `[HVLive]`，同一消费者两次警告至少间隔 15 秒。配套主包还会在调用 `HumanVisionSdk.RuntimeDiagnostics` 时按需追加实时预览快照。即使开启日志较晚，也可在宿主已有的 `statistics` 中搜索 `[HVLive]`。无原画消费者或使用旧版 Input 时不会追加。结合 `source`、`generation`、`target`、`last`、`ageMs` 和各槽序列 `slots` 阅读。计数在该消费者生命周期内累计，比较相邻采样的增量。诊断文本供低频采集，避免每帧读取。
 
 | 观察 | 下一步 |
 |---|---|
@@ -33,8 +33,11 @@ Device sensor availability is reported with each reading. [Demo instructions](..
 | `releaseBusy` 增长或 `returning` 非零 | 原生归还仍忙，查看对应槽的序列和退役状态。 |
 | `copyHeld` 非零 | 统计仍有拷贝引用的槽。核对原画拷贝 fence 和未提交租约，采样完成不能解除拷贝引用。 |
 | `deferred` 与 `recovered` | 前者统计主循环重试批次，后者只统计收到 Complete 且至少一张票据仍匹配的重试批次。结合呈现帧判断屏幕是否恢复。 |
+| `sparePumps` 增长 | 连续两次补交都在紧接着的下一帧及下一次渲染观察到匹配完成凭据，且此时没有更优先的采样、没有拷贝或匹配占用，尝试用空槽推进生产。一次尝试不保证取得新图，也不能作为 GPU 完成凭据。完成跨多帧时不增加这项工作。 |
 
-日志不含流地址。若 Unity 主循环本身停止，也可能没有后续警告。[现场证据、回归和设备复测](../reports/2026-12-15-rtsp-preview-sampling.md)
+若 `last` 和呈现图像帧均停滞，先看 `frame`、`rendered`、`tail` 和凭据状态。如果 `last` 持续前进而呈现图像帧停止，检查宿主取图、重绑及匹配窗口。图像帧与骨骼来源帧用各自的时钟和身份核对。取图超时由输入设置决定，已提交采样的 5 秒完成期限另算。
+
+预览快照不含流地址。若 Unity 主循环本身停止，也可能没有后续警告。参见[初次回归](../reports/2026-12-15-rtsp-preview-sampling.md)与[双时钟及实际视频对照](../reports/2026-12-15-rtsp-preview-cadence.md)。
 
 ## OnePlus performance follow-up
 

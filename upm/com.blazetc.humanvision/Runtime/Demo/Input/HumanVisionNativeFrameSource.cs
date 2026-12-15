@@ -11,6 +11,7 @@ namespace HumanVision.Demo
     {
         internal static void UpdateMatchWindow(this NativeLiveFrameConsumer consumer, bool enabled, long observed, long revision) { }
         internal static void SetLiveTimeout(this NativeLiveFrameConsumer consumer, long timeoutUs) { }
+        internal static string GetLiveDiagnostics(this NativeLiveFrameConsumer consumer) => "";
         internal static bool TryGetLiveMetadata(this NativeLiveFrameConsumer consumer,
             out int width, out int height, out ulong sequence)
         {
@@ -61,6 +62,11 @@ namespace HumanVision.Demo
         private RuntimeLiveConfigNative liveConfig;
         private INativeLiveAttachmentProvider liveProvider;
         internal string PreviewError => liveError.Length > 0 ? liveError : live?.LastError ?? "";
+        internal string AppendLiveDiagnostics(string runtime)
+        {
+            var snapshot = live?.GetLiveDiagnostics();
+            return string.IsNullOrEmpty(snapshot) ? runtime : runtime + "\n" + snapshot;
+        }
         internal void Configure(HumanVisionManager owner, bool preview, bool mirrored, int requestedWidth, int requestedHeight)
         {
             Configure(owner, preview, mirrored);

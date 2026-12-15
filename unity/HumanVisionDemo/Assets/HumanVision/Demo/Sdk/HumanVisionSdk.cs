@@ -119,7 +119,13 @@ namespace HumanVision
         public double FreshResultFps => resultRate.Rate;
         /// <summary>当前实际 Runtime 配置和诊断字符串，用于实机日志；尚未初始化时为空。</summary>
         public string RuntimeProfile => manager != null && manager.IsInitialized ? manager.ActiveRuntimeProfile : "";
-        public string RuntimeDiagnostics => manager != null && manager.IsInitialized ? manager.RuntimeDiagnostics : retirement?.RetirementDiagnostics ?? "";
+        public string RuntimeDiagnostics {
+            get {
+                if (manager == null || !manager.IsInitialized) return retirement?.RetirementDiagnostics ?? "";
+                string runtime = manager.RuntimeDiagnostics;
+                return source is HumanVisionNativeFrameSource native ? native.AppendLiveDiagnostics(runtime) : runtime;
+            }
+        }
         /// <summary>Read native counters immediately; this does not submit, infer, or publish a result.</summary>
         [Preserve]
         public bool TryGetRuntimeProgress(out HumanVisionRuntimeProgress progress) {

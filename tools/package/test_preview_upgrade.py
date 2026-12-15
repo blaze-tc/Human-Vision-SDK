@@ -53,6 +53,11 @@ class PreviewUpgradeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'NativeLiveFrameConsumer'):
             upgrade.check(self.project, self.root)
 
+    def test_missing_diagnostic_bridge_in_installed_sdk(self):
+        (self.installed(upgrade.SDK) / 'Runtime/Demo/Input/HumanVisionNativeFrameSource.cs').write_text('old')
+        with self.assertRaisesRegex(ValueError, 'HumanVisionNativeFrameSource'):
+            upgrade.check(self.project, self.root)
+
     def test_stale_local_index_stops_unsigned_export(self):
         source = self.root / 'upm' / upgrade.INPUT
         (source / 'Runtime/NativeLiveFrameConsumer.cs').write_text('revised')

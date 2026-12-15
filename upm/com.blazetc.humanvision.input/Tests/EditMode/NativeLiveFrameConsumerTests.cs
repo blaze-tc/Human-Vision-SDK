@@ -86,9 +86,9 @@ private sealed class Backend:INativeLiveConsumerApi {
  // ticket is observed only on a later poll, never by advancing the test clock.
  [TestCase("normal", 470, null)]
  [TestCase("one-miss", 470, null)]
- [TestCase("no-tail", 235, "missedTail=[1-9]")]
- [TestCase("refused-tail", 235, "submitBusy=[1-9]")]
- [TestCase("retry-tail", 235, "retry=[1-9]")]
+ [TestCase("no-tail", 313, "missedTail=[1-9]")]
+ [TestCase("refused-tail", 313, "submitBusy=[1-9]")]
+ [TestCase("retry-tail", 313, "retry=[1-9]")]
  [TestCase("metadata", 470, null)]
  [TestCase("low-render-rate", 156, "missedTail=[1-9]")]
  [TestCase("no-render", 0, "renderIdleMs=[1-9][0-9]{3,}")]
@@ -157,6 +157,14 @@ private sealed class Backend:INativeLiveConsumerApi {
    }
    if (tick != 549) continue;
    atEnd = previous;
+   int armsBeforeReport = fence.Arms, pumpsBeforeReport = backend.Pumps;
+   string report = consumer.GetLiveDiagnostics();
+   StringAssert.Contains("[HVLive] source=77 generation=1 target=1 last=" + atEnd + " ", report);
+   if (diagnostic != null) StringAssert.IsMatch(diagnostic, report);
+   bool sustained = mode == "no-tail" || mode == "refused-tail" || mode == "retry-tail";
+   StringAssert.IsMatch(sustained ? "sparePumps=[1-9]" : "sparePumps=0 ", report);
+   Assert.AreEqual(armsBeforeReport, fence.Arms);
+   Assert.AreEqual(pumpsBeforeReport, backend.Pumps);
    TestContext.WriteLine($"{mode} updates={updates} peakHeld={peak} endHeld={backend.HeldCount} last={atEnd}");
    if (minimumUpdates > 0) {
     TestContext.WriteLine($"Mean/max age (ms) = {ageSum / 470.0:F1}/{maxAge}");
@@ -189,6 +197,94 @@ private sealed class Backend:INativeLiveConsumerApi {
    Assert.GreaterOrEqual(previous, 597);
    Assert.IsEmpty(consumer.LastError);
   }
+ }
+
+ // 25 Hz source with an independent player clock. The producer can use only
+ // targets free at submission time. Poll cannot retroactively copy a frame.
+ [TestCase(30,400)]
+ [TestCase(40,500)]
+ [TestCase(60,500)]
+ public void MissingTailWithIndependent25HzSource(int renderHz, int expected)
+ {
+  int tick = 0, updates = 0;
+  long last = -1;
+  var backend = new Backend();
+  var fence = new Fence();
+  var consumer = Consumer(backend, fence, renderClock: () => (tick,tick));
+  consumer.SetLiveTimeout(5000000, () => tick * 1000000L / renderHz);
+  fence.Submit = () => { backend.Produce(); return true; };
+  for (; tick < 24 * renderHz; ++tick) {
+   long offered = 1 + tick * 25L / renderHz;
+   backend.SourceSequence = (ulong)(offered - 1);
+   consumer.Tick();
+   if (consumer.TryGetLatestFrame(last, out var picture)) {
+    Assert.That(picture.FrameId, Is.InRange(last + 1,offered));
+    last = picture.FrameId;
+    if (tick >= 4 * renderHz) ++updates;
+   }
+   if (tick < renderHz) consumer.SubmitSamplingFences();
+  }
+  Assert.That(updates, Is.InRange(expected,500));
+  Assert.IsEmpty(consumer.LastError);
+ }
+
+ [Test] public void OnlyAConfirmedFallbackCanFillTheSpareSlotWhileTheNextBorrowWaits()
+ {
+  int frame = 0;
+  var backend = new Backend();
+  var fence = new Fence();
+  var consumer = Consumer(backend, fence, renderClock: () => (frame, frame));
+  fence.Submit = () => { backend.Produce(); return true; };
+  consumer.Tick();
+  ++frame; consumer.Tick();
+  Assert.True(consumer.TryGetLatestFrame(-1, out var first));
+  ++frame; consumer.Tick();
+  Assert.True(consumer.TryGetLatestFrame(first.FrameId, out var second));
+  Assert.AreEqual(2, backend.Pumps, "An ordinary frame still reserves its callback for the tail.");
+  ++frame; consumer.Tick();
+  Assert.AreEqual(1, fence.Arms);
+  Assert.False(backend.ReleasedSequences.Contains((ulong)first.FrameId));
+  ++frame; consumer.Tick();
+  Assert.True(consumer.TryGetLatestFrame(second.FrameId, out var next));
+  Assert.True(backend.ReleasedSequences.Contains((ulong)first.FrameId));
+  Assert.AreEqual(2, backend.Pumps, "A single missed tail should not compete with the next tail.");
+  ++frame; consumer.Tick();
+  ++frame; consumer.Tick();
+  Assert.True(consumer.TryGetLatestFrame(next.FrameId, out var third));
+  Assert.AreEqual(3, backend.Pumps, "Only a spare target may be filled while waiting for the next render.");
+  Assert.AreEqual(2, fence.Arms, "The new borrow still needs a render before retry.");
+  ++frame; fence.Complete = false; consumer.Tick();
+  Assert.True(consumer.TryGetLatestFrame(third.FrameId, out var fourth));
+  Assert.AreNotSame(next.Texture, fourth.Texture);
+  Assert.AreNotSame(third.Texture, fourth.Texture);
+  Assert.AreEqual(3, backend.HeldCount);
+  for (int i=0; i<4; i++) { ++frame; consumer.Tick(); }
+  Assert.AreEqual(3, fence.Arms, "No resubmission or release without proof.");
+  Assert.AreEqual(3, backend.HeldCount);
+  Assert.True(consumer.TryGetMatchedFrame(next.FrameId,77,1,out _));
+  fence.Complete = true;
+  ++frame; consumer.Tick();
+  Assert.False(backend.ReleasedSequences.Contains((ulong)next.FrameId), "The late proof cannot retire a new borrow.");
+ }
+
+ [Test] public void MultiFrameCompletionsDoNotIncreaseQueuePressure()
+ {
+  int frame = 0;
+  var backend = new Backend();
+  var fence = new Fence();
+  var consumer = Consumer(backend, fence, renderClock: () => (frame,frame));
+  // Model a copy and its sampling proof becoming visible two renders later.
+  int due = -1;
+  fence.Submit = () => { due = frame + 2; fence.Complete = false; return true; };
+  for (; frame < 64; ++frame) {
+   if (frame == due) { fence.Complete = true; backend.Idle = false; backend.Produce(); }
+   else backend.Idle = frame > 1;
+   consumer.Tick();
+   Assert.LessOrEqual(backend.HeldCount,2);
+   if (frame > 0) Assert.NotNull(consumer.CurrentTexture);
+  }
+  Assert.Greater(fence.Arms,10, "Delayed completion must still make progress.");
+  StringAssert.Contains("sparePumps=0 ",consumer.GetLiveDiagnostics());
  }
 
  [Test] public void BusyOrRetryIsBoundedByFrameAndRenderEvenDuringClose()
