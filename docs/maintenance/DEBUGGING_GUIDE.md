@@ -18,6 +18,24 @@ for input, on error or during recognition. Record native decode, live publicatio
 Unity texture updates, completed inference and valid skeleton delivery separately.
 Device sensor availability is reported with each reading. [Demo instructions](../user-guide/UNITY_RUNTIME_PREFAB.md)
 
+### 原画停止更新时如何读日志
+
+按同一 source、generation、配置代次对齐解码计数、分析发布、原画发布、推理新结果、Unity 呈现的图像帧与骨骼来源帧。原画发布增长只证明生产端有输出。拍照还要逐项核对匹配原画、拷贝租约、完成通知和保存结果。只看某一个固定帧号无法定位故障。
+
+含本次修复的 Input 在已发布纹理停滞约 2 秒，或新增至少 3 次延后提交尝试时输出 `[HVLive]`，同一消费者两次警告至少间隔 15 秒。结合 `source`、`generation`、`target`、`last`、`ageMs` 和各槽序列 `slots` 阅读。计数在该消费者生命周期内累计，比较相邻采样的增量。
+
+| 观察 | 下一步 |
+|---|---|
+| `frame` 增长，`rendered` 不变，`renderIdleMs` 增长 | 检查暂停、渲染频率和窗口生命周期。没有新渲染时继续保留旧借用。 |
+| `missedTail` 增长 | 从可退役到主循环重试未观察到帧末提交入口。结合 `tail` 和渲染计数查协程与按需渲染。 |
+| `submitBusy` 或 `retry` 增长 | 前者表示事件预留被拒绝，后者表示收到原生 Retry。查共享回调、设备代次和命令录制状态。 |
+| `pending=True` 且 `pendingMs` 增长 | 已投递，尚无完成凭据。检查原生事件、队列和 fence。5 秒超时仍隔离目标。 |
+| `releaseBusy` 增长或 `returning` 非零 | 原生归还仍忙，查看对应槽的序列和退役状态。 |
+| `copyHeld` 非零 | 统计仍有拷贝引用的槽。核对原画拷贝 fence 和未提交租约，采样完成不能解除拷贝引用。 |
+| `deferred` 与 `recovered` | 前者统计主循环重试批次，后者只统计收到 Complete 且至少一张票据仍匹配的重试批次。结合呈现帧判断屏幕是否恢复。 |
+
+日志不含流地址。若 Unity 主循环本身停止，也可能没有后续警告。[现场证据、回归和设备复测](../reports/2026-12-15-rtsp-preview-sampling.md)
+
 ## OnePlus performance follow-up
 
 See [the measured CPU/Vulkan report](../reports/2026-10-09-oneplus-performance.md).

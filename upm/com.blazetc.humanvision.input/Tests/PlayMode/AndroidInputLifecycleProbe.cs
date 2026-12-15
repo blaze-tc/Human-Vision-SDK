@@ -46,7 +46,16 @@ namespace HumanVision.Input.Tests
                 Observe();
                 if(source.TryGetLatestFrame(-1,out var heldFrame)){
                     bool unique=true;for(int j=0;j<heldCount;++j)if(heldTextures[j]==heldFrame.Texture)unique=false;
-                    if(unique && source.TryAcquireSourceCopyLease(in heldFrame,out held[heldCount])){heldTextures[heldCount]=heldFrame.Texture;Debug.Log("HVInputGate real_output_slot_pinned index="+heldCount+" frame="+heldFrame.FrameId+" texture_id="+heldFrame.Texture.GetInstanceID());++heldCount;}
+                    if(unique && source.TryAcquireSourceCopyLease(in heldFrame,out held[heldCount])){
+                        heldTextures[heldCount]=heldFrame.Texture;
+#if UNITY_6000_7_OR_NEWER
+                        var textureId = heldFrame.Texture.GetEntityId();
+#else
+                        var textureId = heldFrame.Texture.GetInstanceID();
+#endif
+                        Debug.Log("HVInputGate real_output_slot_pinned index="+heldCount+" frame="+heldFrame.FrameId+" texture_id="+textureId);
+                        ++heldCount;
+                    }
                 }
                 yield return null;
             }

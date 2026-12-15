@@ -6,6 +6,22 @@
 
 SDK 和 Input 都需要来自同一个已确认的发布组织。正式入口是 `tools/package/package_release_snapshot.py`。下方历版命令仅记录历史流程，今后打包须增加此处的签名参数，已发布的版本、校验值与标签保持原样。
 
+## RTSP 预览升级检查
+
+2026-12-15 的[原画采样修复](../reports/2026-12-15-rtsp-preview-sampling.md)在 Input 的 `Runtime/NativeLiveFrameConsumer.cs`。历史 SDK 0.4.3 和 Input 0.1.3 签名包不含此修复。单换主 SDK 或只看版本号均无法验证该文件。
+
+1. 下次正式发包时一起递增两包版本和对应版本常量，主包的 `dependencies.com.blazetc.humanvision.input` 精确锁定新 Input。复核本地 RKNN 配套资源所绑定的两包版本及原生哈希。保留旧标签、签名文件及 `release-043-authority.json`。
+2. 在有图形设备的隔离 Unity 工程串行跑 `NativeLiveFrameConsumerTests`、`NativeLiveDefaultSamplingFenceTests` 和主包的 `NativeLiveAttachmentTests`、`NativePreviewOwnershipTests`。用真实插件跑 `NativeLayoutsMatchVersionOne`，另建无插件工程跑 `MissingInputPluginIsActionable`。核对 XML 的实际用例、失败数、跳过数和吞吐记录。用 `HV_INPUT_TEST_VIDEO` 指定本地生命周期测试视频。
+3. 更新各包 `asset-sha256.json`，审查新版本的完整 authority。按下文用新清单运行 `--verify-only`，经授权后走组织签名流程。`package_input.py --unsigned-local` 仅供开发使用，也会拒绝过期索引。
+4. 在干净工程先安装 Input tgz，验证后安装主 SDK tgz。检查组织签名与信任状态。使用与待验包对应的源码检出运行以下命令，`$project` 指向 Unity 已完成导入的工程。它只读核对两个直接本地归档、manifest、lock、精确依赖、关键源码及测试的索引与 PackageCache 字节。若有多个缓存副本，在独立干净工程复核，不删除客户缓存。
+
+```powershell
+py -3 -B tools/package/check_preview_upgrade.py --project "$project"
+if ($LASTEXITCODE) { throw '预览代码或安装依赖不一致' }
+```
+
+5. 升级使用过业务补丁的工程时，确认清单和锁文件都已指向经验证的新配套包，排除旧 `livefix1`、嵌入包和离线源码重复加载。重新执行实际项目编译、预览、同帧原图拍照、重连和退出重入。对 Git UPM 核实两包的不可变提交及解析后的源码，对离线包核实 `Assets/HumanVisionInput/Runtime/NativeLiveFrameConsumer.cs`。上面的 tarball 检查不覆盖这两种安装形式。
+
 ## 发布前准备
 
 1. 在 [Unity Cloud](https://cloud.unity.com) 为本次发布确认组织，复制 Organization ID。不要填公司简称、作者、项目 ID 或 Android 包名。SDK 与 Input 一起递增版本，同步改 SDK 对 Input 的精确依赖，完成新版本的源码清单审查。禁止直接重签并覆盖已发布的同名文件。

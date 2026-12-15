@@ -108,8 +108,9 @@ namespace HumanVision.Input
             internal RenderTexture Texture;
             internal HumanVisionTextureFrame Frame;
             internal ulong Sequence, Token, TargetGeneration, Borrow;
-            internal bool Destroy, SamplingComplete;
-            internal SamplingTicket Submitted;
+            internal bool Destroy, SamplingComplete, ReturnBusy;
+            internal SamplingTicket Submitted, Deferred;
+            internal int DeferredFrame, DeferredRender, DeferredTail;
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             internal int Index;
 #endif
@@ -117,11 +118,13 @@ namespace HumanVision.Input
 
         private readonly struct SamplingTicket
         {
-            private readonly ulong sequence, target, borrow;
+            // Tickets never leave their slot or consumer. The decoder generation
+            // and target binding can change independently during a reconnect.
+            private readonly ulong sequence, generation, target, borrow;
             internal SamplingTicket(Slot slot)
-            { sequence = slot.Sequence; target = slot.TargetGeneration; borrow = slot.Borrow; }
+            { sequence = slot.Sequence; generation = slot.Frame.Generation; target = slot.TargetGeneration; borrow = slot.Borrow; }
             internal bool Matches(Slot slot) => sequence != 0 && sequence == slot.Sequence &&
-                target == slot.TargetGeneration && borrow == slot.Borrow;
+                generation == slot.Frame.Generation && target == slot.TargetGeneration && borrow == slot.Borrow;
         }
 
         private readonly INativeLiveConsumerApi api;
@@ -133,8 +136,14 @@ namespace HumanVision.Input
         private readonly InputRetirementRegistration registration;
         private readonly ILiveSamplingFence samplingFence;
         private readonly bool submitsOnRender;
+        private readonly Func<(int frame, int rendered)> renderClock;
         private bool samplingPending, samplingFailed, geometryReady, closeSent, retireSent;
         private long samplingSince;
+        private bool deferredPending;
+        private int lastAttemptFrame, lastAttemptRender;
+        private int tailCalls, missedTails, deferredAttempts, recovered, submitBusy, samplingRetries, releaseBusy;
+        private int lastRender, reportedAttempts;
+        private long lastRenderUs, nextWarningUs;
         private int bindRetries;
         private bool bindPending;
         private long publicationUs, liveTimeoutUs = 5000000;
@@ -182,7 +191,8 @@ namespace HumanVision.Input
             }
         }
 #endif
-        internal NativeLiveFrameConsumer(INativeLiveConsumerApi backend, ulong sdkSourceId, bool previewEnabled, Func<ILiveSamplingFence> fenceFactory = null) {
+        internal NativeLiveFrameConsumer(INativeLiveConsumerApi backend, ulong sdkSourceId, bool previewEnabled,
+            Func<ILiveSamplingFence> fenceFactory = null, Func<(int frame, int rendered)> renderClock = null) {
             api = backend ?? throw new ArgumentNullException(nameof(backend));
             if (sdkSourceId == 0) throw new ArgumentOutOfRangeException(nameof(sdkSourceId));
             sourceId = sdkSourceId; enabled = previewEnabled;
@@ -192,7 +202,11 @@ namespace HumanVision.Input
 #endif
             registration = new InputRetirementRegistration(retirement, Progress, () => Pending);
             if (!enabled) return;
-            if (fenceFactory != null) samplingFence = fenceFactory();
+            if (fenceFactory != null) {
+                samplingFence = fenceFactory();
+                this.renderClock = renderClock;
+                submitsOnRender = renderClock != null;
+            }
             else if (backend is INativeLiveSamplingEvents rendering && Application.platform == RuntimePlatform.Android &&
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Vulkan)
             {
@@ -311,7 +325,8 @@ namespace HumanVision.Input
             // Poll already granted a completed target lease. Keep its ownership
             // even if the remaining metadata is rejected, so Close can retire it.
             slot.Sequence = frame.Sequence; slot.TargetGeneration = frame.TargetGeneration;
-            slot.Borrow = 0; slot.SamplingComplete = false;
+            slot.Borrow = 0; slot.SamplingComplete = slot.ReturnBusy = false;
+            slot.Submitted = slot.Deferred = default;
             if (frame.Generation != geometry.Generation ||
                 frame.Sequence <= after || frame.Sequence > long.MaxValue || frame.Width != geometry.Width || frame.Height != geometry.Height ||
                 frame.ClockId == 0 || frame.DecodedTimestampUs < 0)
@@ -350,18 +365,54 @@ namespace HumanVision.Input
 
         internal void SubmitSamplingFences()
         {
-            if (released || samplingPending || samplingFailed || samplingFence == null) return;
-            bool needed = false;
+            ++tailCalls;
+            ReserveSampling(false, 0, 0);
+        }
+
+        // Return true while the tail or its retry needs the single render callback.
+        // A pending native fence still needs the ordinary pump for completion.
+        private bool ReserveSampling(bool deferred, int frame, int rendered)
+        {
+            if (released || samplingPending || samplingFailed || samplingFence == null) return false;
+            // A refused request and a fast Retry both consume this opportunity.
+            // Tick and the retirement pump can run repeatedly in one frame.
+            bool canRetry = deferredAttempts == 0 || (frame != lastAttemptFrame && rendered != lastAttemptRender);
+            bool reserved = false, submit = false, missedTail = false;
             for (int i = 0; i < slots.Length; i++)
             {
-                bool submit = NeedsSamplingSubmission(i);
-                slots[i].Submitted = submit ? new SamplingTicket(slots[i]) : default;
-                needed |= submit;
+                var slot = slots[i];
+                slot.Submitted = default;
+                if (!NeedsSamplingSubmission(i)) { slot.Deferred = default; continue; }
+                reserved = true;
+                if (deferred) {
+                    // Start at retirement, not at the last borrow. A RawImage may
+                    // still use the previous texture until this frame draws.
+                    if (!slot.Deferred.Matches(slot)) {
+                        slot.Deferred = new SamplingTicket(slot);
+                        slot.DeferredFrame = frame;
+                        slot.DeferredRender = rendered;
+                        slot.DeferredTail = tailCalls;
+                        continue;
+                    }
+                    if (!canRetry || frame == slot.DeferredFrame || rendered == slot.DeferredRender) continue;
+                    missedTail |= slot.DeferredTail == tailCalls;
+                    slot.DeferredTail = tailCalls;
+                }
+                slot.Submitted = new SamplingTicket(slot);
+                submit = true;
             }
-            if (needed) {
+            if (submit) {
+                if (deferred) {
+                    lastAttemptFrame = frame; lastAttemptRender = rendered;
+                    ++deferredAttempts;
+                    if (missedTail) ++missedTails;
+                }
                 try {
                     samplingPending = samplingFence.TrySubmit();
-                    if (samplingPending) samplingSince = InputMonotonicClock.NowUs;
+                    if (samplingPending) {
+                        samplingSince = NowUs;
+                        deferredPending = deferred;
+                    } else ++submitBusy;
                 } catch (Exception exception) {
                     // 投递状态未知，保留 fd 与纹理，不能当作已完成而复用。
                     samplingFailed = failed = true; error = exception.Message; BeginClose();
@@ -372,6 +423,7 @@ namespace HumanVision.Input
                 foreach (var slot in slots)
                     if (slot.Submitted.Matches(slot)) Trace(14, slot);
 #endif
+            return reserved;
         }
 
         private void PollSamplingFence()
@@ -384,32 +436,62 @@ namespace HumanVision.Input
                 BeginClose(); return;
             }
             if (result == LiveSamplingResult.Pending) {
-                if (InputMonotonicClock.NowUs - samplingSince >= 5000000 && !failed) {
+                if (NowUs - samplingSince >= 5000000 && !failed) {
                     failed = true; error = "Live sampling has no completion proof after 5s. Targets retained.";
                     BeginClose();
                 }
                 return;
             }
             samplingPending = false;
-            if (result != LiveSamplingResult.Complete) return;
+            if (result != LiveSamplingResult.Complete) { ++samplingRetries; return; }
+            bool matched = false;
             foreach (var slot in slots)
                 if (slot.Submitted.Matches(slot))
                 {
                     slot.SamplingComplete = true;
+                    slot.Deferred = default;
+                    matched = true;
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
                     Trace(8, slot);
 #endif
                 }
+            if (matched && deferredPending) ++recovered;
         }
 
         private void PumpNativeFrames()
         {
-            // Both commands reserve the existing single native render callback.
-            // Let the frame-tail callback take it when a sample needs proof.
-            if (submitsOnRender && !samplingPending && !samplingFailed)
-                for (int i = 0; i < slots.Length; i++)
-                    if (NeedsSamplingSubmission(i)) return;
+            if (submitsOnRender) {
+                var (frame, rendered) = renderClock == null ? (Time.frameCount, Time.renderedFrameCount) : renderClock();
+                ReportPreviewPressure(frame, rendered);
+                // Give the tail first use. Frame counters permit another submission
+                // only. Even on close, only a matching Complete retires a borrow.
+                if (ReserveSampling(true, frame, rendered)) return;
+            }
             api.PumpRenderEvent();
+        }
+
+        private void ReportPreviewPressure(int frame, int rendered)
+        {
+            long now = NowUs;
+            if (lastRender != rendered || lastRenderUs == 0) { lastRender = rendered; lastRenderUs = now; }
+            if (after == 0 || now < nextWarningUs ||
+                (now - publicationUs < 2000000 && deferredAttempts - reportedAttempts < 3)) return;
+            nextWarningUs = now + 15000000;
+            reportedAttempts = deferredAttempts;
+            int copies = 0, returning = 0, held = 0;
+            foreach (var slot in slots) {
+                if (slot.Sequence == 0) continue;
+                ++held;
+                if (retirement.HasPendingCopies(slot.Texture)) ++copies;
+                if (slot.ReturnBusy) ++returning;
+            }
+            // Numeric identities only. Never include a source URL or backend error.
+            Debug.LogWarning($"[HVLive] source={sourceId} generation={geometry.Generation} target={targetGeneration} last={after} " +
+                $"ageMs={(now - publicationUs) / 1000} frame={frame} rendered={rendered} renderIdleMs={(now - lastRenderUs) / 1000} tail={tailCalls} " +
+                $"missedTail={missedTails} submitBusy={submitBusy} retry={samplingRetries} pending={samplingPending} " +
+                $"pendingMs={(samplingPending ? (now - samplingSince) / 1000 : 0)} releaseBusy={releaseBusy} returning={returning} " +
+                $"copyHeld={copies} held={held} slots={slots[0].Sequence},{slots[1].Sequence},{slots[2].Sequence} " +
+                $"deferred={deferredAttempts} recovered={recovered} retiring={retiringTargets}");
         }
 
         private void ReleaseUnusedSlots()
@@ -422,7 +504,8 @@ namespace HumanVision.Input
                 // Native Poll leased the slot only after observing the producer fence.
                 if ((slot.Borrow != 0 && !slot.SamplingComplete) || retirement.HasPendingCopies(slot.Texture)) continue;
                 int result = api.ReleaseSlot((uint)i, slot.TargetGeneration, slot.Sequence);
-                if (result == 2) continue; // Busy 仍属于当前读者，下一帧重试。
+                slot.ReturnBusy = result == 2;
+                if (slot.ReturnBusy) { ++releaseBusy; continue; }
                 Check(result, "release realtime target");
                 slot.Sequence = 0;
             }
@@ -431,7 +514,8 @@ namespace HumanVision.Input
         private static void Borrow(Slot slot)
         {
             ++slot.Borrow;
-            slot.SamplingComplete = false;
+            slot.SamplingComplete = slot.ReturnBusy = false;
+            slot.Deferred = default;
 #if HV_STAGE0_TRACE && UNITY_ANDROID && !UNITY_EDITOR
             Trace(7, slot);
 #endif

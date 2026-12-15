@@ -79,7 +79,8 @@ namespace HumanVision.Input.Tests
             rawImage.rectTransform.offsetMin = rawImage.rectTransform.offsetMax = Vector2.zero;
             backend = new Backend();
             proof = new RenderProof();
-            consumer = new NativeLiveFrameConsumer(backend, 77, true, () => proof);
+            consumer = new NativeLiveFrameConsumer(backend, 77, true, () => proof,
+                () => (Time.frameCount, Time.renderedFrameCount));
         }
 
         [UnityTearDown] public IEnumerator RetireRenderedContext()
@@ -88,10 +89,13 @@ namespace HumanVision.Input.Tests
             if (consumer != null)
             {
                 consumer.Close();
-                consumer.SubmitSamplingFences();
-                RenderPixel();
-                proof.Complete = true;
-                consumer.Tick();
+                for (int i = 0; i < 3 && consumer.Pending; ++i)
+                {
+                    consumer.SubmitSamplingFences();
+                    RenderPixel();
+                    proof.Complete = true;
+                    consumer.Tick();
+                }
                 Assert.That(consumer.Pending, Is.False);
             }
             UnityEngine.Object.Destroy(canvasOwner);
@@ -132,6 +136,38 @@ namespace HumanVision.Input.Tests
             proof.Complete = true;
             consumer.Tick();
             Assert.That(backend.Released, Is.True);
+        }
+
+        [UnityTest] public IEnumerator MissedTailNeedsAnotherRenderAndMatchingCompletion()
+        {
+            consumer.Tick();
+            var old = (RenderTexture)consumer.CurrentTexture;
+            Paint(old, Color.red);
+            rawImage.texture = old;
+            yield return null;
+            Assert.Greater(RenderPixel().r, 0.8f);
+
+            consumer.Tick();
+            var next = (RenderTexture)consumer.CurrentTexture;
+            Assert.AreNotSame(old, next);
+            Paint(next, Color.green);
+            rawImage.texture = next;
+            consumer.Tick();
+            Assert.Zero(proof.Submissions, "Repeated ticks cannot stand in for rendering.");
+            int rendered = Time.renderedFrameCount;
+            yield return null;
+            Assert.Greater(RenderPixel().g, 0.8f);
+            Assert.AreNotEqual(rendered, Time.renderedFrameCount);
+            consumer.Tick();
+            Assert.AreEqual(1, proof.Submissions, "Missed frame tail must be retried.");
+            Assert.AreEqual(3, backend.HeldCount);
+
+            Assert.True(consumer.TryGetMatchedFrame(1, 77, 1, out var photo));
+            Assert.AreSame(old, photo.Texture);
+            proof.Complete = true;
+            consumer.Tick();
+            Assert.True(consumer.TryGetMatchedFrame(1, 77, 1, out _), "Reborrowing invalidates a delayed proof.");
+            Assert.False(consumer.TryGetMatchedFrame(2, 77, 1, out _), "Only the unchanged ticket may retire.");
         }
 
         private Color RenderPixel()

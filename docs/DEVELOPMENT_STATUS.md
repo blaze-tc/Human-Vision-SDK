@@ -1,3 +1,11 @@
+## 2026-12-15 · Android Vulkan RTSP 原画采样恢复（源码已修复，未发布）
+
+- 基于 `main` 的 `f28afdd`，只修改 Input 的预览运行时。保留帧末优先提交，在后续主循环和渲染均已前进时有界重试。必须收到匹配的完成凭据且拷贝已结束才能归还。未调整 5 秒完成超时、识别、配对、公开 API、原生库、版本或历史发行清单。详见[现场证据、修复前后数据与实际命令](reports/2026-12-15-rtsp-preview-sampling.md)。
+- 原版受控回放通过 9/13，修复后 13/13。470 次观察中，正常路径均更新 470 次。持续缺失帧末、帧末拒绝或返回 Retry 各从 0 增至 235 次，每三次主循环渲染一次时从 0 增至 157 次。保留不可安全推进时的引用及错误。无 RK3588 实测，4K 持续呈现、同帧配对、头像保存与设备生命周期仍待板端验收。
+- Unity 6000.7.0f1 串行验证，真实插件 Input EditMode 126/126、PlayMode 18/18，独立缺插件 1/1，主包定向 63/63。双包再验 46/46 和 2/2，Android Player 三个程序集编译通过。原生定向 18/18，打包 71/71，导出 9/9，GPU 调度与提交 6/6。
+- 在仓库根目录设置 `$w = (Resolve-Path .codex/preview-sync-20261215).Path`，运行 `pwsh -NoProfile -File "$w/verify-package.ps1"`、`pwsh -NoProfile -File "$w/native.ps1"`、`py -3 -B tools/package/check_preview_upgrade.py --project "$w/Installed"`。旧 authority 按预期拒绝新字节，本地未签名双包、离线包、独立 Input 与实际安装的预览源码一致。下次按[升级检查](maintenance/RELEASE_GUIDE.md#rtsp-预览升级检查)递增并绑定双包。
+- 根目录运行 `py -3 -B tools/maintenance/check_architecture_boundaries.py` 时缺少被忽略的 512×288 ONNX 文件。用 `py -3 -B "$w/arch.py" "$w"` 在逐文件核对的隔离副本中补入与 manifest 哈希相符的本地模型，原版架构、公开接口、组件目录和 Git 换行检查通过。未向源码目录或发行物添加该模型。
+
 ## 2026-12-14 · SDK 0.4.3 / Input 0.1.3 正式版
 
 - 以 `eb8c986` 为运行时代码基础，更新版本常量、UPM 依赖和原生镜像。见[发行范围与限制](reports/2026-12-14-v043-release.md)。公共 Android ARM64 API 26 库显式关闭 RKNN 和诊断跟踪，使用 16 KB 对齐。RK3588 对应的 SDK 在本地单独交付。未改变冻结的 V1 接口，未宣称板端验收或高档持续慢帧已解决。
@@ -390,7 +398,7 @@ pwsh -NoProfile -File tools/package/compile_managed.ps1 -UiAssembly "$lab/Unity/
 
 ## 2026-12-12 阶段 0 补充 · Unity 整帧停顿
 
-四人跨栏场景按整个画面的帧间隔验收，单列开场和比赛。离线分析新增 `whole_frame`，对超过 50 ms 的 Unity 或实际呈现间隔逐个列出时间、同锁持有区间、主线程等待、渲染调用和后台工作。拒绝用缺失帧或暂停补出假长帧，损坏的采集不用于线程归因。保留独立呈现数据和原始帧数。见 [采集手册](../tools/test/stage0/README.md)。
+四人业务宿主场景按整个画面的帧间隔验收，单列开场和比赛。离线分析新增 `whole_frame`，对超过 50 ms 的 Unity 或实际呈现间隔逐个列出时间、同锁持有区间、主线程等待、渲染调用和后台工作。拒绝用缺失帧或暂停补出假长帧，损坏的采集不用于线程归因。保留独立呈现数据和原始帧数。见 [采集手册](../tools/test/stage0/README.md)。
 
 在分支根目录运行 `py -3 -B -m unittest discover -s tools/test/stage0 -p "test_*.py" -v`，24/24 通过，新增 9 项。仅改离线工具及文档，沿用 `948da26` 的成对采集包。仍需 RK3588 真实宿主的同源 A0/A0d 对照，不以录屏间隔作设备性能验收。
 
@@ -438,7 +446,7 @@ py -3 -B tools/test/verify_upm_git_newlines.py
 
 ## 2026-11-24 SDK 0.4.1 / Input 0.1.1 正式版
 
-本版合入 Android Vulkan 原图桥启动保护和场景直连 RuntimePrefabAcceptance。公共 Android SDK 保留 RKNN-OFF，Input 原生库重新按 ARM64/API 26 构建；现场 NPU 启动对照使用单独交付的匹配本地 SDK。见[本版说明](reports/2026-11-24-v041-release.md)和[跨栏王升级提示词](integrations/HURDLE_KING_SDK_041_UPGRADE_PROMPT.md)。
+本版合入 Android Vulkan 原图桥启动保护和场景直连 RuntimePrefabAcceptance。公共 Android SDK 保留 RKNN-OFF，Input 原生库重新按 ARM64/API 26 构建；现场 NPU 启动对照使用单独交付的匹配本地 SDK。见[本版说明](reports/2026-11-24-v041-release.md)和[业务宿主王升级提示词](integrations/HURDLE_KING_SDK_041_UPGRADE_PROMPT.md)。
 
 - `pwsh -NoProfile -File tools/package/build_input_native.ps1 -Platform Android -ApiLevel 26 -RunTests` 通过，Input 主机 74/74。原 56 个 `HV_Input_*` 导出和 2 个 Unity 插件入口保持一致，其余 16 个公共原生库逐字节沿用 0.4.0。`ctest --test-dir build/windows-test -C Release --output-on-failure -j 4` 578/578。
 - 组件目录、架构边界、公开接口、Input 独立性与发布快照单元 15/15 通过。Android Input 实测 APK 中的 SHA-256 与此次发布库一致。RK3588 宿主启动、NPU 实际后端和长时性能待目标机验收。
@@ -485,7 +493,7 @@ RuntimePrefabAcceptance 左侧日志面板固定显示「一键采集日志」�
 
 ## 2026-11-24 当前版本：SDK 0.4.0 / Input 0.1.0 正式发布范围
 
-用户已明确授权将本轮修改合并main、上传GitHub并发布正式版，使用同一标签v0.4.0。当前代码与包范围见[发布说明](reports/2026-11-24-v040-release.md)，已完成的正式包检查、旧Windows39导出/ordinal修复及真实双包导入见[发布验证](reports/2026-11-24-v040-publication-verification.md)。SDK原生新全量578/578、Input66/66、本轮Unity150/150及专项真实导入验证通过；公开Android为RKNN-OFF，完整CPU/NPU替代SDK仍本地交付。跨栏王仅提供[升级提示词](integrations/HURDLE_KING_SDK_040_UPGRADE_PROMPT.md)，没有修改或发布业务AAR。
+用户已明确授权将本轮修改合并main、上传GitHub并发布正式版，使用同一标签v0.4.0。当前代码与包范围见[发布说明](reports/2026-11-24-v040-release.md)，已完成的正式包检查、旧Windows39导出/ordinal修复及真实双包导入见[发布验证](reports/2026-11-24-v040-publication-verification.md)。SDK原生新全量578/578、Input66/66、本轮Unity150/150及专项真实导入验证通过；公开Android为RKNN-OFF，完整CPU/NPU替代SDK仍本地交付。业务宿主王仅提供[升级提示词](integrations/HURDLE_KING_SDK_040_UPGRADE_PROMPT.md)，没有修改或发布业务AAR。
 
 以下按时间保留发布前候选记录；各段“本地未发布”及临时RTSP有效时间描述属于当时状态，不替代v0.4.0的最终标签/源快照与远端Release核验。RK3588/RGA、长期热机、业务联合GPU负载与每人30完整骨骼目标仍单独验收。
 
@@ -554,7 +562,7 @@ HLK-AL00 使用原始 Exercise-11 1080p RTSP 验证解码后预览与识别解�
 
 `pwsh -NoProfile -File tools/package/build_input_native.ps1 -Platform Android -ApiLevel 26 -RunTests` 通过，Input 回归 57/57；新增设备选择测试先失败后通过。Android ARM64 API26 导出与动态依赖集合不变。`py -3.13 tools/maintenance/check_architecture_boundaries.py`、组件目录、UPM 换行及发布快照单元测试 15/15 通过。`py -3.13 tools/package/package_input.py --output out/diagnostics/hlk-rtsp-20261118/delivery` 通过。基线、同机对照、候选哈希与验收范围见[设备报告](reports/2026-11-18-hlk-al00-rtsp-first-frame.md)。
 
-已正式重建跨栏王 AAR 与宿主并在同一 HLK-AL00 跑完原始 1080p 首局，证实首帧、512×288 实际分析、1920×1080 预览/同帧/拍照源、有无人、骨骼开关和断流换代。真实后端 `backend.ncnn.vulkan`，首 30 秒游戏、输入发布、新结果、高清同帧为 12.13、8.31、3.76、3.31 FPS，SDK 推理耗时 284.90 ms。成绩和排行榜流程完成，但未记录到有效起跳，玩法验收未通过。
+已正式重建业务宿主王 AAR 与宿主并在同一 HLK-AL00 跑完原始 1080p 首局，证实首帧、512×288 实际分析、1920×1080 预览/同帧/拍照源、有无人、骨骼开关和断流换代。真实后端 `backend.ncnn.vulkan`，首 30 秒游戏、输入发布、新结果、高清同帧为 12.13、8.31、3.76、3.31 FPS，SDK 推理耗时 284.90 ms。成绩和排行榜流程完成，但未记录到有效起跳，玩法验收未通过。
 
 ## 2026-11-18 preview.16 发布范围与候选验证
 
@@ -603,7 +611,7 @@ RuntimePrefabAcceptance 新增 `512×288 直出`。4K 解码图一次采样为�
 
 ## 2026-11-16 preview.13 发布验证
 
-基于 `e88dbdd` 的 RK3588 三档接入发布场地预览同帧修复。SDK `0.4.0-preview.13`，Input `0.1.0-preview.6` 字节保持一致。公开包沿用配套本地资源的分发范围。场地预览和业务动作是两条调用路径，跨栏王的跳跃和冲刺需独立复测。
+基于 `e88dbdd` 的 RK3588 三档接入发布场地预览同帧修复。SDK `0.4.0-preview.13`，Input `0.1.0-preview.6` 字节保持一致。公开包沿用配套本地资源的分发范围。场地预览和业务动作是两条调用路径，业务宿主王的跳跃和冲刺需独立复测。
 
 - `py -3.13 tools/package/package_release_snapshot.py --authority tools/package/release-preview13-authority.json --verify-only` 校验通过。672 个文件、364 个 GUID、8 个 Android SO、9 个 Windows DLL、32 个公共 Runtime 索引文件。离线包有 360 个文件或目录资产。
 - `py -3.13 tools/package/test_package_release_snapshot.py` 15/15。架构边界、公共接口、组件目录核对与 `tools/test/verify_upm_git_newlines.py` 通过。

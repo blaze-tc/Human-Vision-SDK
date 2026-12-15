@@ -27,7 +27,8 @@ namespace HumanVision.Input.Tests
             UnityEngine.Object.Destroy(graphicsTarget);
             yield return null;
         }
-        const string Fixture="E:/Project/Human Vision SDK/video-1.mp4";
+        private static readonly string Fixture = Environment.GetEnvironmentVariable("HV_INPUT_TEST_VIDEO")
+            ?? "E:/Project/Human Vision SDK/video-1.mp4";
         sealed class Fence:ISourceCopyFence
         {
             public bool Complete;
@@ -263,6 +264,7 @@ namespace HumanVision.Input.Tests
                 var failedPlayer = PlayerOf(source);
                 var failedOwner = failedPlayer.gameObject;
                 var fault = (VideoPlayer.ErrorEventHandler)typeof(VideoFrameSource).GetField("error",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(source);
+                LogAssert.Expect(LogType.Error, "HumanVision video: fixture decoder error");
                 fault(failedPlayer,"fixture decoder error");
                 Assert.AreEqual(InputSourceState.Error,source.State);
                 Assert.AreEqual("fixture decoder error",source.LastError);

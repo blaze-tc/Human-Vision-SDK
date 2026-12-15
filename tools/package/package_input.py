@@ -17,14 +17,20 @@ def main():
     errors = check(args.root)
     if errors:
         raise ValueError('\n'.join(errors))
-    args.output.mkdir(parents=True, exist_ok=True)
     version = json.loads((args.root / 'package.json').read_text())['version']
     package = args.output / ('com.blazetc.humanvision.input-' + version + '.tgz')
     if package.exists():
         raise FileExistsError('Use an immutable new output directory.')
     files = {p.relative_to(args.root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in sorted(args.root.rglob('*')) if p.is_file()}
-    with tarfile.open(package, 'w:gz', format=tarfile.PAX_FORMAT) as archive:
+    # Match the release snapshot's asset check. A local hotfix may have the
+    # same version as an installed package while its consumer bytes differ.
+    assets = {name: digest for name, digest in files.items()
+              if not name.endswith('.meta') and name != 'asset-sha256.json'}
+    if json.loads((args.root / 'asset-sha256.json').read_bytes()) != assets:
+        raise ValueError('Input asset-sha256.json differs from the source tree.')
+    args.output.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(package, 'x:gz', format=tarfile.PAX_FORMAT) as archive:
         for relative in files:
             archive.add(args.root / relative, arcname='package/' + relative)
     (args.output / 'input-source-sha256.json').write_text(json.dumps(files, indent=2) + '\n')

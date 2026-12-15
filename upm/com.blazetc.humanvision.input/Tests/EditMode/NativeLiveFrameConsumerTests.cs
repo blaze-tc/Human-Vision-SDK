@@ -13,7 +13,8 @@ private sealed class Fence : ILiveSamplingFence, ISourceCopyFence
 {
  internal bool Complete = true, Retry;
  internal int Arms;
- public bool TrySubmit() { ++Arms; return true; }
+ internal Func<bool> Submit;
+ public bool TrySubmit() { ++Arms; return Submit == null || Submit(); }
  public LiveSamplingResult Poll() => Retry ? LiveSamplingResult.Retry : Complete ? LiveSamplingResult.Complete : LiveSamplingResult.Pending;
  public bool IsComplete => Complete;
  public void Dispose() { }
@@ -25,12 +26,13 @@ private sealed class Backend:INativeLiveConsumerApi {
  public InputSourceState State=>InputSourceState.Streaming;public string LastError=>"";
  internal uint TargetWidth = 2;
  internal ulong FirstBind;
- internal bool NoGeometry,Idle,BusyRelease,BusyBind,ThrowClose;
+ internal bool NoGeometry,Idle,BusyRelease,AlwaysBusyRelease,BusyBind,ThrowClose;
+ internal int HeldCount => (Held[0] ? 1 : 0) + (Held[1] ? 1 : 0) + (Held[2] ? 1 : 0);
  public bool TryGetGeometry(out NativeLiveGeometry g){g=new NativeLiveGeometry{Generation=Generation,SourceWidth=1920,SourceHeight=1080,Width=TargetWidth,Height=2};return !NoGeometry;}
  public int BindTargets(IntPtr[] textures,uint width,uint height,ulong token){BindCount++;if(BindCount==1)FirstBind=token;if(BusyBind){BusyBind=false;return 2;}Target=token;Retiring=false;for(int i=0;i<3;i++)Ready[i]=false;return FailBind?-3:0;}
  internal void Produce(int count=1){for(int n=0;n<count;n++){SourceSequence++;if(Target==0||Retiring||Closed)continue;for(int k=0;k<3;k++){int i=(next+k)%3;if(Held[i])continue;Frames[i]=new NativeLiveTextureFrame{Sequence=SourceSequence,Generation=Generation,TargetGeneration=Target,Slot=(uint)i,Width=TargetWidth,Height=2,SourceWidth=1920,SourceHeight=1080,ClockId=Clock,DecodedTimestampUs=(long)SourceSequence*100,PresentationTimestampUs=-1,RowOrigin=0,ColorSpace=Color};Ready[i]=true;next=(i+1)%3;break;}}}
  public bool TryPoll(ulong after,out NativeLiveTextureFrame frame){frame=default;int pick=-1;for(int i=0;i<3;i++)if(Ready[i]&&!Held[i]&&Frames[i].Sequence>after&&(pick<0||Frames[i].Sequence>Frames[pick].Sequence))pick=i;if(pick<0)return false;frame=Frames[pick];Held[pick]=true;Ready[pick]=false;return true;}
- public int ReleaseSlot(uint slot,ulong token,ulong sequence){if(BusyRelease){BusyRelease=false;return 2;}if(!Held[slot]||Frames[slot].TargetGeneration!=token||Frames[slot].Sequence!=sequence)return -1;Held[slot]=false;ReleasedSequences.Add(sequence);return 0;}
+ public int ReleaseSlot(uint slot,ulong token,ulong sequence){if(BusyRelease || AlwaysBusyRelease){BusyRelease=false;return 2;}if(!Held[slot]||Frames[slot].TargetGeneration!=token||Frames[slot].Sequence!=sequence)return -1;Held[slot]=false;ReleasedSequences.Add(sequence);return 0;}
  public int RetireTargets(){Retiring=true;for(int i=0;i<3;i++)Ready[i]=false;return 0;}
  public bool TargetsRetired=>Retiring&&!Held[0]&&!Held[1]&&!Held[2];
  public int Close(){CloseCount++;if(ThrowClose){ThrowClose=false;throw new System.Exception("interrupted close");}Closed=true;return 0;}public bool TryRelease(){if(!TargetsRetired||Callbacks>0)return false;Released=true;return true;}
@@ -39,14 +41,35 @@ private sealed class Backend:INativeLiveConsumerApi {
 
  private readonly List<NativeLiveFrameConsumer> active = new List<NativeLiveFrameConsumer>();
  private readonly List<Fence> fences = new List<Fence>();
- [SetUp] public void RequireGraphics(){if(SystemInfo.graphicsDeviceType==GraphicsDeviceType.Null)Assert.Ignore("Realtime target ownership requires a graphics-enabled Editor.");}
- [TearDown] public void Retire(){foreach(var fence in fences){fence.Complete=true;fence.Retry=false;}bool pending=false;try{foreach(var consumer in active){consumer.Close();for(int i=0;i<4;i++)Step(consumer);pending|=consumer.Pending;}}finally{active.Clear();fences.Clear();}Assert.That(pending,Is.False,"Every controlled consumer must retire without contaminating the next test.");}
+ private readonly List<string> warnings = new List<string>();
+ private void CaptureWarning(string message, string stack, LogType type) {
+  if (type == LogType.Warning && message.StartsWith("[HVLive]", StringComparison.Ordinal)) warnings.Add(message);
+ }
+ [SetUp] public void RequireGraphics() {
+  if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null) Assert.Ignore("Realtime target ownership requires a graphics-enabled Editor.");
+  warnings.Clear();
+  Application.logMessageReceived += CaptureWarning;
+ }
+ [TearDown] public void Retire() {
+  Application.logMessageReceived -= CaptureWarning;
+  foreach (var fence in fences) { fence.Submit = null; fence.Complete = true; fence.Retry = false; }
+  bool pending = false;
+  try {
+   foreach (var consumer in active) {
+    consumer.Close();
+    for (int i = 0; i < 4; i++) Step(consumer);
+    pending |= consumer.Pending;
+   }
+  } finally { active.Clear(); fences.Clear(); }
+  Assert.False(pending, "Every controlled consumer must retire without contaminating the next test.");
+ }
  private Fence NewFence(bool complete=true){var fence=new Fence{Complete=complete};fences.Add(fence);return fence;}
- private NativeLiveFrameConsumer Consumer(Backend backend, Fence supplied = null, bool enabled = true)
+ private NativeLiveFrameConsumer Consumer(Backend backend, Fence supplied = null, bool enabled = true,
+     Func<(int frame, int rendered)> renderClock = null)
  {
   var fence = supplied ?? NewFence();
   if (supplied != null) fences.Add(fence);
-  var consumer = new NativeLiveFrameConsumer(backend, 77, enabled, () => fence);
+  var consumer = new NativeLiveFrameConsumer(backend, 77, enabled, () => fence, renderClock);
   active.Add(consumer);
   return consumer;
  }
@@ -57,6 +80,193 @@ private sealed class Backend:INativeLiveConsumerApi {
   consumer.SubmitSamplingFences();
  }
  private static void Check(bool value,string reason)=>Assert.That(value,Is.True,reason);
+
+ // The ordinary event and a successful sampling event both drive RenderLive.
+ // A refusal or a native Retry does not produce a new texture. A submitted
+ // ticket is observed only on a later poll, never by advancing the test clock.
+ [TestCase("normal", 470, null)]
+ [TestCase("one-miss", 470, null)]
+ [TestCase("no-tail", 235, "missedTail=[1-9]")]
+ [TestCase("refused-tail", 235, "submitBusy=[1-9]")]
+ [TestCase("retry-tail", 235, "retry=[1-9]")]
+ [TestCase("metadata", 470, null)]
+ [TestCase("low-render-rate", 156, "missedTail=[1-9]")]
+ [TestCase("no-render", 0, "renderIdleMs=[1-9][0-9]{3,}")]
+ [TestCase("never-accept", 0, "submitBusy=[1-9]")]
+ [TestCase("always-retry", 0, "retry=[1-9]")]
+ [TestCase("pending", 0, "pending=True pendingMs=[1-9]")]
+ [TestCase("release-busy", 0, "releaseBusy=[1-9][0-9]* returning=[1-3]")]
+ [TestCase("copy-held", 0, "copyHeld=3")]
+ [TestCase("no-data", 0, "held=1")]
+ public void RenderEventRecovery(string mode, int minimumUpdates, string diagnostic)
+ {
+  int tick = 0, rendered = 0;
+  bool fault = false, atTail = false;
+  var backend = new Backend();
+  var fence = new Fence();
+  var copy = NewFence(false);
+  var consumer = Consumer(backend, fence, renderClock: () => (tick, rendered));
+  consumer.SetLiveTimeout(5000000, () => tick * 40000L);
+  fence.Submit = () => {
+   if (fault && (mode == "never-accept" || atTail && mode == "refused-tail")) return false;
+   fence.Retry = fault && (mode == "always-retry" || atTail && mode == "retry-tail");
+   fence.Complete = !fault || mode != "pending";
+   if (fence.Complete && !fence.Retry && !backend.Idle) backend.Produce();
+   return true;
+  };
+
+  int updates = 0, peak = 0, maxAge = 0, resumesAt = -1;
+  long previous = -1, atEnd = -1, ageSum = 0;
+  for (; tick < 600; ++tick) {
+   fault = tick >= 60 && tick < 550;
+   backend.AlwaysBusyRelease = fault && mode == "release-busy";
+   backend.Idle = fault && mode == "no-data";
+   copy.Complete = !fault;
+   backend.SourceSequence = (ulong)tick; // One source frame offered per 40 ms.
+   atTail = false;
+   consumer.Tick();
+   long visible = -1;
+   if (mode == "metadata") {
+    if (consumer.TryGetLiveMetadata(out _, out _, out var sequence)) visible = (long)sequence;
+   } else if (consumer.TryGetLatestFrame(-1, out var picture)) {
+    visible = picture.FrameId;
+    if (fault && mode == "copy-held" && visible != previous) {
+     Assert.True(consumer.TryAcquireSourceCopyLease(in picture, out var lease));
+     lease.RetireAfter(copy);
+    }
+   }
+   if (mode == "pending" && tick == 184) Assert.False(backend.Closed);
+   if (mode == "pending" && tick == 185) Assert.True(backend.Closed, "The original five-second deadline still applies.");
+   if (tick >= 80 && tick < 550) {
+    peak = Math.Max(peak, backend.HeldCount);
+    if (visible > 0 && visible != previous) ++updates;
+    if (minimumUpdates > 0) {
+     Assert.Greater(visible, 0);
+     int age = (int)(tick + 1 - visible) * 40;
+     maxAge = Math.Max(maxAge, age);
+     ageSum += age;
+    }
+   }
+   if (visible > 0) previous = visible;
+   if (tick >= 550 && visible > atEnd && resumesAt < 0) resumesAt = tick;
+   if (!fault || mode != "no-render" && (mode != "low-render-rate" || tick % 3 == 0)) {
+    atTail = true;
+    if (!fault || mode != "no-tail" && mode != "metadata" && mode != "low-render-rate" &&
+        (mode != "one-miss" || tick != 60)) consumer.SubmitSamplingFences();
+    ++rendered;
+   }
+   if (tick != 549) continue;
+   atEnd = previous;
+   TestContext.WriteLine($"{mode} updates={updates} peakHeld={peak} endHeld={backend.HeldCount} last={atEnd}");
+   if (minimumUpdates > 0) {
+    TestContext.WriteLine($"Mean/max age (ms) = {ageSum / 470.0:F1}/{maxAge}");
+    Assert.GreaterOrEqual(updates, minimumUpdates);
+    Assert.GreaterOrEqual(visible, 546);
+    Assert.LessOrEqual(maxAge, mode == "low-render-rate" ? 120 : mode == "normal" ? 40 : 80);
+    Assert.IsEmpty(consumer.LastError);
+    if (mode == "normal" || mode == "metadata") Assert.LessOrEqual(peak, 2);
+    if (mode == "metadata") Assert.Zero(fence.Arms);
+   } else {
+    Assert.Zero(updates);
+    Assert.AreEqual(-1, visible);
+    Assert.GreaterOrEqual(backend.HeldCount, mode == "no-data" ? 1 : 2);
+    StringAssert.Contains(mode == "pending" ? "no completion proof after 5s" : "Live preview stopped advancing.", consumer.LastError);
+   }
+  }
+  if (diagnostic == null) Assert.IsEmpty(warnings);
+  else {
+   Assert.That(warnings.Count, Is.InRange(1, 2), "Warnings must be rate limited across the 19.6 second fault.");
+   StringAssert.Contains("source=77 generation=1 target=1 last=", warnings[0]);
+   StringAssert.IsMatch(diagnostic, warnings[0]);
+   StringAssert.DoesNotContain("rtsp://", warnings[0]);
+   if (minimumUpdates > 0) StringAssert.IsMatch("recovered=[1-9]", warnings[0]);
+  }
+  if (mode == "pending") {
+   Assert.True(consumer.Pending);
+   Assert.False(backend.Released);
+  } else {
+   Assert.That(resumesAt, Is.InRange(550, 553));
+   Assert.GreaterOrEqual(previous, 597);
+   Assert.IsEmpty(consumer.LastError);
+  }
+ }
+
+ [Test] public void BusyOrRetryIsBoundedByFrameAndRenderEvenDuringClose()
+ {
+  int frame = 1, render = 1;
+  var fence = new Fence { Submit = () => false };
+  var backend = new Backend();
+  var consumer = Consumer(backend, fence, renderClock: () => (frame, render));
+  consumer.Tick(); consumer.Tick();
+  Assert.NotNull(consumer.CurrentTexture);
+  consumer.Tick();
+  ++frame;
+  consumer.Tick();
+  Assert.Zero(fence.Arms, "A main-loop tick without a render is not an opportunity.");
+  ++render;
+  for (int i = 0; i < 5; ++i) consumer.Tick();
+  Assert.AreEqual(1, fence.Arms);
+  ++frame;
+  consumer.Tick();
+  Assert.AreEqual(1, fence.Arms, "Busy must consume this render opportunity.");
+  fence.Submit = null; fence.Retry = true;
+  ++render;
+  for (int i = 0; i < 5; ++i) consumer.Tick();
+  Assert.AreEqual(2, fence.Arms);
+  consumer.Close();
+  ++render;
+  consumer.Tick();
+  Assert.AreEqual(2, fence.Arms, "An extra render within the same frame is insufficient.");
+  Assert.False(backend.Released);
+  fence.Retry = false; fence.Complete = false;
+  ++frame;
+  consumer.Tick();
+  Assert.AreEqual(3, fence.Arms);
+  ++frame; ++render;
+  consumer.Tick();
+  Assert.AreEqual(3, fence.Arms, "Only one notification may be outstanding.");
+  Assert.True(consumer.Pending);
+  fence.Complete = true;
+  consumer.Tick();
+  Assert.True(backend.Released);
+ }
+
+ [Test] public void ReborrowBeforeRetryAndOutstandingCopyBlockRebind()
+ {
+  int frame = 0;
+  var backend = new Backend();
+  var fence = new Fence();
+  var consumer = Consumer(backend, fence, renderClock: () => (frame, frame));
+  consumer.Tick(); consumer.Tick();
+  Assert.True(consumer.TryGetLatestFrame(-1, out var old));
+  Assert.True(consumer.TryAcquireSourceCopyLease(in old, out var lease));
+  var copy = NewFence(false);
+  lease.RetireAfter(copy);
+  consumer.Tick();
+  ++frame;
+  Assert.True(consumer.TryGetMatchedFrame(old.FrameId, 77, 1, out _));
+  consumer.Tick();
+  Assert.Zero(fence.Arms, "A new borrow needs its own render boundary.");
+  backend.NoGeometry = true;
+  ++frame;
+  consumer.Tick();
+  Assert.AreEqual(1, fence.Arms);
+  backend.Generation = 2; backend.NoGeometry = false;
+  consumer.Tick();
+  Assert.IsNull(consumer.CurrentTexture);
+  Assert.False(backend.ReleasedSequences.Contains(1UL));
+  Assert.AreEqual(1, backend.BindCount);
+  copy.Complete = true;
+  for (int i = 0; i < 4; ++i) { ++frame; consumer.Tick(); }
+  Assert.True(lease.IsRetired);
+  Assert.AreEqual(2, backend.BindCount);
+  Assert.True(consumer.TryGetLatestFrame(-1, out var current));
+  Assert.AreEqual(2UL, current.Generation);
+  Assert.False(consumer.TryGetMatchedFrame(old.FrameId, 77, 1, out _));
+  Assert.False(consumer.TryGetMatchedFrame(current.FrameId, 78, 2, out _));
+  Assert.False(consumer.TryAcquireSourceCopyLease(in old, out _));
+  Assert.AreEqual(1, fence.Arms);
+ }
  [TestCase(0)][TestCase(1)][TestCase(2)][TestCase(3)]
  public void PhotoBeforeOldSlotReused(int lag) {
   var b=new Backend();var c=Consumer(b);Step(c);Step(c);
