@@ -37,12 +37,20 @@ namespace HumanVision.Demo
         INativeLiveConsumerApi CreateConsumer(RuntimeLiveBindingNative binding);
         bool TryGetSourceProgress(out HumanVisionSourceProgress progress);
     }
-    // These are regular Unity-owned CPU-upload textures. No decoder image, AHB,
-    // native analysis slot or native input lease survives until a Unity frame.
+    // 旧路径上传 CPU 图像。Windows 共享路径另持有外部纹理租约，归还由渲染事件处理。
     [DefaultExecutionOrder(-150)]
-    internal sealed class HumanVisionNativeFrameSource : MonoBehaviour, IHumanVisionFrameSource
+    internal sealed partial class HumanVisionNativeFrameSource : MonoBehaviour, IHumanVisionFrameSource
     {
-        private sealed class Slot { internal Texture2D Texture; internal HumanVisionTextureFrame Frame; internal bool Published; }
+        private sealed class Slot
+        {
+            internal Texture2D Texture;
+            internal HumanVisionTextureFrame Frame;
+            internal bool Published;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            internal int Lease;
+            internal RenderTexture Scaled;
+#endif
+        }
         private readonly Slot[] slots = { new Slot(), new Slot(), new Slot() };
         private HumanVisionManager manager;
         private INativePreviewReader reader;
@@ -54,8 +62,14 @@ namespace HumanVision.Demo
         private long lastPublication;
         private NativeLiveFrameConsumer live;
         internal long LiveTimeoutUs = 5000000;
-        internal void UpdateMatchWindow(bool enabled, long observed, long revision) =>
+        internal void UpdateMatchWindow(bool enabled, long observed, long revision)
+        {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            windowsMatch = enabled;
+            windows?.Match(enabled);
+#endif
             live?.UpdateMatchWindow(enabled, observed, revision);
+        }
         private string liveError = "";
         private bool realtime;
         private bool liveAttachPending;
@@ -64,6 +78,10 @@ namespace HumanVision.Demo
         internal string PreviewError => liveError.Length > 0 ? liveError : live?.LastError ?? "";
         internal string AppendLiveDiagnostics(string runtime)
         {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            if (windows != null) return runtime + "\n" + WindowsStatus();
+            if (!string.IsNullOrEmpty(cpuStatus)) return runtime + "\n" + cpuStatus;
+#endif
             var snapshot = live?.GetLiveDiagnostics();
             if (!realtime || liveConfig.Enabled == 0) return runtime;
             string limit = liveConfig.MaxWidth == 0 ? "original" : $"{liveConfig.MaxWidth}x{liveConfig.MaxHeight}";
@@ -149,14 +167,17 @@ namespace HumanVision.Demo
                 }
                 if (realtime && live != null) return live.State;
                 if (closed || reader == null) return InputSourceState.Stopped;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+                if (windows != null && liveError.Length != 0) return InputSourceState.Error;
+#endif
                 if (!reader.TryGetState(out uint state, out ulong frames)) return InputSourceState.Opening;
                 if (state == 9 || state == 10) return InputSourceState.Error;
                 if (state == 6) return InputSourceState.Reconnecting;
                 return state == 2 && frames > 0 ? InputSourceState.Streaming : InputSourceState.Opening;
             }
         }
-        public string LastError => State == InputSourceState.Error ? reader?.Diagnostics ?? "" : "";
-        public Texture CurrentTexture => realtime ? live?.CurrentTexture : !closed && latestSlot >= 0 ? slots[latestSlot].Texture : null;
+        public string LastError => State == InputSourceState.Error ? liveError.Length > 0 ? liveError : AppendLiveDiagnostics(reader?.Diagnostics ?? "") : "";
+        public Texture CurrentTexture => realtime ? live?.CurrentTexture : !closed && latestSlot >= 0 ? slots[latestSlot].Frame.Texture : null;
         internal Vector2Int CurrentImageSize {
             get {
                 if (realtime) return live != null && live.TryGetLiveMetadata(out int w, out int h, out _)
@@ -175,7 +196,12 @@ namespace HumanVision.Demo
         {
             if (realtime) { TryAttachLive(); live?.Tick(); return; }
             if (closed || reader == null || !previewEnabled) return;
-            try { TickCpuPreview(); }
+            try {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+                if (windows != null) { TickWindows(); return; }
+#endif
+                TickCpuPreview();
+            }
             catch (Exception error) {
                 liveError = "Original-resolution preview unavailable: " + error.Message;
                 previewEnabled = false; latestSlot = -1;
@@ -232,7 +258,11 @@ namespace HumanVision.Demo
             }
             target.Texture.LoadRawTextureData(upright); target.Texture.Apply(false, false);
             long publication = Math.Max(InputMonotonicClock.NowUs, lastPublication);
-            target.Frame = new HumanVisionTextureFrame(info.SourceId, info.Generation, checked((long)info.FrameId), target.Texture,
+            Texture display = target.Texture;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            if (windowsLimit != Vector2Int.zero) display = ScaleCpu(target);
+#endif
+            target.Frame = new HumanVisionTextureFrame(info.SourceId, info.Generation, checked((long)info.FrameId), display,
                 publication, -1, 0, mirror, FrameRowOrigin.UnityBottomLeft, FrameColorSpace.Srgb, FrameTimestampKind.LocalDecode,
                 info.FrameId, inputNow - age, FrameClockDomain.InputMonotonic, 0);
             target.Published = true; latestSlot = writable; nextSlot = (writable + 1) % slots.Length;
@@ -256,7 +286,18 @@ namespace HumanVision.Demo
             frame = default;
             if (realtime) return live != null && live.TryGetMatchedFrame(frameId, sourceId, generation, out frame);
             if (closed) return false;
-            foreach (var slot in slots) if (slot.Published && slot.Frame.FrameId == frameId && slot.Frame.SourceId == sourceId && slot.Frame.Generation == generation) { frame = slot.Frame; return true; }
+            foreach (var slot in slots)
+            {
+                if (!slot.Published || slot.Frame.FrameId != frameId || slot.Frame.SourceId != sourceId ||
+                    slot.Frame.Generation != generation) continue;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+                // 开启拍照后的首个 LateUpdate 仍可能命中前一帧的缩图。只等后续同源、同代、同帧原图。
+                if (windowsMatch && windowsLimit != Vector2Int.zero &&
+                    (manager == null || !IsOriginalWindowsFrame(slot.Frame.Width, slot.Frame.Height, manager.IndependentDecodedSize))) return false;
+#endif
+                frame = slot.Frame;
+                return true;
+            }
             return false;
         }
         // Called only when RuntimeView commits a new publication. Keep the old
@@ -267,7 +308,7 @@ namespace HumanVision.Demo
             if (closed) return false;
             for (int i = 0; i < slots.Length; ++i) {
                 var slot = slots[i];
-                if (slot.Published && slot.Texture == frame.Texture && slot.Frame.FrameId == frame.FrameId &&
+                if (slot.Published && slot.Frame.Texture == frame.Texture && slot.Frame.FrameId == frame.FrameId &&
                     slot.Frame.SourceId == frame.SourceId && slot.Frame.Generation == frame.Generation) {
                     protectedSlot = i; return true;
                 }
@@ -279,7 +320,7 @@ namespace HumanVision.Demo
             if (realtime) { live?.ReleaseMatchedFrame(in frame); return; }
             if (closed || protectedSlot < 0) return;
             var slot = slots[protectedSlot];
-            if (slot.Published && slot.Texture == frame.Texture && slot.Frame.ResourceToken == frame.ResourceToken &&
+            if (slot.Published && slot.Frame.Texture == frame.Texture && slot.Frame.ResourceToken == frame.ResourceToken &&
                 slot.Frame.FrameId == frame.FrameId && slot.Frame.SourceId == frame.SourceId && slot.Frame.Generation == frame.Generation)
                 protectedSlot = -1;
         }
@@ -291,6 +332,9 @@ namespace HumanVision.Demo
             liveAttachPending = false;
             if (realtime) { live?.Close(); return; }
             if (pinned.IsAllocated) pinned.Free(); raw = upright = null;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            CloseWindows();
+#endif
             foreach (var slot in slots) { if (slot.Texture != null) Destroy(slot.Texture); slot.Texture = null; slot.Published = false; }
         }
         private void OnDestroy() => Close();

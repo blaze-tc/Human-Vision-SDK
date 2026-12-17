@@ -1,4 +1,7 @@
 #include "input_internal.h"
+#ifdef HV_WINVIDEO
+#include "windows/video.h"
+#endif
 #include "input_dimensions.h"
 #include "humanvision_input_native.h"
 #include "humanvision_input_live.h"
@@ -155,6 +158,9 @@ static int OpenInput(const HV_InputOptions *o, HV_InputHandle *out,
   try {
     auto s = std::make_unique<HV_InputSessionOpaque>();
     s->url = o->url;
+#ifdef HV_WINVIDEO
+    if (!hvinput::winvideo::Bind(*s)) return HV_INPUT_INVALID;
+#endif
     s->max_width = o->max_width;
     s->max_height = o->max_height;
     s->timeout_ms = o->timeout_ms;
@@ -186,6 +192,9 @@ static int OpenInput(const HV_InputOptions *o, HV_InputHandle *out,
 #endif
     try { s->worker = std::thread(&hvinput::Session::Run, s.get()); }
     catch (...) {
+#ifdef HV_WINVIDEO
+      hvinput::winvideo::Detach(*s);
+#endif
 #ifdef __ANDROID__
       if(!s->native_output)hvinput::DetachInputGpu(s.get());
 #endif
@@ -335,6 +344,9 @@ HV_INPUT_API int HV_INPUT_CALL HV_Input_Release(HV_InputHandle h) {
     return HV_INPUT_BUSY;
   lock.unlock();
   h->worker.join();
+#ifdef HV_WINVIDEO
+  hvinput::winvideo::Detach(*h);
+#endif
 #ifdef __ANDROID__
   if(!h->native_output)hvinput::DetachInputGpu(h);
 #endif
@@ -345,6 +357,9 @@ HV_INPUT_API int HV_INPUT_CALL HV_Input_GetState(HV_InputHandle h,
                                                  uint32_t *out) {
   if (!h || !out)
     return HV_INPUT_INVALID;
+#ifdef HV_WINVIDEO
+  if (h->state == HV_INPUT_FAILED) { *out=HV_INPUT_FAILED; return 0; }
+#endif
 #ifdef __ANDROID__
   if(h->native_output && h->state==HV_INPUT_FAILED){*out=HV_INPUT_FAILED;return 0;}
 #endif

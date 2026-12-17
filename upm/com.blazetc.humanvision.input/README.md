@@ -1,4 +1,4 @@
-# Human Vision Input 0.1.4
+# Human Vision Input 0.1.5
 
 Independent Camera, Video and H.264/TCP RTSP frame sources and preview. This package
 contains no models and has no SDK inference dependency. Unity 2021.3+, Windows x64
@@ -26,18 +26,18 @@ changing this scheduling does not guarantee a camera or device frame rate.
 Install Input first using:
 
 ```
-https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision.input#v0.4.4
+https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision.input#v0.4.5
 ```
 
 For body skeletons explicitly add the SDK URL:
 
 ```
-https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision#v0.4.4
+https://github.com/blaze-tc/Human-Vision-SDK.git?path=/upm/com.blazetc.humanvision#v0.4.5
 ```
 
-For offline preview, import HumanVisionInput-0.1.4.unitypackage into a
+For offline preview, import HumanVisionInput-0.1.5.unitypackage into a
 clean project. Wait for compilation, then import
-HumanVisionSDK-0.4.4.unitypackage if you need body skeletons.
+HumanVisionSDK-0.4.5.unitypackage if you need body skeletons.
 Choose Git UPM or the offline unitypackages; do not install both.
 For Git UPM, import the InputPreview sample in Package Manager first,
 then build preview with HumanVision > Input > Create standalone preview. Choose your own
@@ -48,3 +48,5 @@ for saved quality settings, semantic joint queries and evaluation limitations.
 
 FFmpeg notices and native provenance remain in Licenses/FFmpeg-LGPL-2.1.txt and
 native-payload.json; see THIRD_PARTY_NOTICES.md. No device FPS certification.
+
+Windows x64 includes an optional D3D11VA video plugin. SDK 0.4.5 exposes device and texture sharing controls for independent RTSP input. Existing projects retain the legacy CPU path. Test the stream and driver before opt-in. A stress run showed transient block corruption until the next keyframe.

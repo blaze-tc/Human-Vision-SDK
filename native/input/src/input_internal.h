@@ -20,7 +20,13 @@ int64_t NowUs();
 uint64_t ClockId();
 void InstallSafeLog();
 class NativeVulkanImageService;
+#ifdef HV_WINVIDEO
+namespace winvideo { struct Video; }
+#endif
 struct Session {
+#ifdef HV_WINVIDEO
+  std::shared_ptr<winvideo::Video> video;
+#endif
 #ifdef __ANDROID__
   std::shared_ptr<NativeVulkanImageService> native_output;
   std::string hardware_codec;

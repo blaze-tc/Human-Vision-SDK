@@ -149,6 +149,40 @@ hv_configure_input_trace()
 target_compile_definitions(humanvision_input PRIVATE HV_INPUT_BUILD WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(humanvision_input PUBLIC include PRIVATE src "${HV_INPUT_FFMPEG_INCLUDE}")
 target_link_libraries(humanvision_input PRIVATE Threads::Threads)
+set(HV_UNITY_D3D11_HEADERS "" CACHE PATH "Unity Editor Data/PluginAPI")
+if(HV_UNITY_D3D11_HEADERS)
+ add_library(humanvision_winvideo SHARED src/input_session.cpp src/input_live.cpp src/input_rtsp_probe.cpp
+   src/ffmpeg_rtsp_demux.cpp src/windows_rtsp_decoder.cpp src/android/h264_color_contract.cpp
+   src/windows/adapters.cpp src/windows/decoder.cpp src/windows/bridge.cpp src/windows/convert.cpp)
+ target_compile_features(humanvision_winvideo PRIVATE cxx_std_17)
+ # 不同语言的 MSVC /showIncludes 输出可能使 Ninja 漏记头文件。让跨单元共享的
+ # 会话布局显式参与依赖判断，防止旧解封装对象把包计数写到新布局的相邻字段。
+ get_target_property(hv_winvideo_sources humanvision_winvideo SOURCES)
+ set_property(SOURCE ${hv_winvideo_sources} APPEND PROPERTY OBJECT_DEPENDS
+   "${CMAKE_CURRENT_SOURCE_DIR}/src/windows/video.h"
+   "${CMAKE_CURRENT_SOURCE_DIR}/src/windows/video_policy.h"
+   "${CMAKE_CURRENT_SOURCE_DIR}/src/input_internal.h"
+   "${CMAKE_CURRENT_SOURCE_DIR}/include/humanvision_winvideo.h")
+ target_compile_definitions(humanvision_winvideo PRIVATE HV_INPUT_BUILD HV_WINVIDEO WIN32_LEAN_AND_MEAN NOMINMAX)
+ target_compile_options(humanvision_winvideo PRIVATE /EHsc /utf-8)
+ target_include_directories(humanvision_winvideo PUBLIC include PRIVATE src "${HV_INPUT_FFMPEG_INCLUDE}" "${HV_UNITY_D3D11_HEADERS}")
+ target_link_libraries(humanvision_winvideo PRIVATE Threads::Threads d3d11 d3dcompiler dxgi dxguid gdi32)
+ foreach(component avformat avcodec avutil swscale)
+  target_link_libraries(humanvision_winvideo PRIVATE "${HV_INPUT_FFMPEG_LIB_DIR}/${component}.lib")
+ endforeach()
+ if(BUILD_TESTING)
+  add_executable(input_winvideo_policy_tests "${HV_INPUT_REPO}/tests/input/test_windows_video_policy.cpp")
+  target_include_directories(input_winvideo_policy_tests PRIVATE src)
+  target_compile_features(input_winvideo_policy_tests PRIVATE cxx_std_17)
+  add_test(NAME input.WinVideo.Policy COMMAND input_winvideo_policy_tests)
+  add_executable(input_winvideo_smoke "${HV_INPUT_REPO}/tests/input/windows_video_smoke.cpp")
+  target_compile_features(input_winvideo_smoke PRIVATE cxx_std_17)
+  target_compile_options(input_winvideo_smoke PRIVATE /EHsc /utf-8)
+  target_compile_options(input_winvideo_policy_tests PRIVATE /EHsc /utf-8)
+  target_include_directories(input_winvideo_smoke PRIVATE "${HV_UNITY_D3D11_HEADERS}")
+  target_link_libraries(input_winvideo_smoke PRIVATE humanvision_winvideo d3d11 dxgi)
+ endif()
+endif()
 foreach(component avformat avcodec avutil swscale)
  if(NOT EXISTS "${HV_INPUT_FFMPEG_LIB_DIR}/${component}.lib")
   message(FATAL_ERROR "Pinned FFmpeg import library missing: ${component}")

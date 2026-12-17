@@ -18,6 +18,9 @@ namespace HumanVision.Demo
         public bool UseWindowsCpu = true, RtspTcp = true, AutoStart;
         public bool AutoSelectRtspStream, UseModelSizedAnalysisInput;
         public HumanVisionRtspPreviewSize RtspPreviewSize;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        public WindowsVideoSettings WindowsVideo = new WindowsVideoSettings();
+#endif
         /// <summary>输入启动等待上限（秒），默认读取配置资产；设置界面始终打开输入。</summary>
         public float InputOpenTimeoutSeconds = 15;
         /// <summary>默认 Runtime 目录，留空自动准备；Controller 显式目录优先。</summary>
@@ -37,6 +40,9 @@ namespace HumanVision.Demo
                 UseWindowsCpu = options.UseWindowsCpu, RtspTcp = options.RtspTcp, AutoStart = autoStart,
                 AutoSelectRtspStream = options.AutoSelectRtspStream, UseModelSizedAnalysisInput = options.UseModelSizedAnalysisInput,
                 RtspPreviewSize = options.RtspPreviewSize,
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+                WindowsVideo = options.WindowsVideo?.Clone() ?? new WindowsVideoSettings(),
+#endif
                 InputOpenTimeoutSeconds = options.InputOpenTimeoutSeconds, RuntimeRoot = options.RuntimeRoot };
             // 三种输入继承相同的图像/镜像默认值，各自持有副本，切换页签互不改写。
             string inputJson = JsonUtility.ToJson(options.Input);
@@ -51,8 +57,19 @@ namespace HumanVision.Demo
             InputQuality = InputQuality, AccelerationMode = AccelerationMode, UseWindowsCpu = UseWindowsCpu, RtspTcp = RtspTcp, RuntimeRoot = string.IsNullOrWhiteSpace(runtimeRoot) ? RuntimeRoot : runtimeRoot,
             InputOpenTimeoutSeconds = InputOpenTimeoutSeconds,
             AutoSelectRtspStream = AutoSelectRtspStream, UseModelSizedAnalysisInput = UseModelSizedAnalysisInput,
-            RtspPreviewSize = RtspPreviewSize
+            RtspPreviewSize = RtspPreviewSize,
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            WindowsVideo = ReadVideo()
+#endif
         };
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        private WindowsVideoSettings ReadVideo()
+        {
+            var value = WindowsVideo?.Clone() ?? new WindowsVideoSettings();
+            value.Origin = "settings";
+            return value;
+        }
+#endif
         /// <summary>验证所有保存模式；未使用模式允许暂时没有地址。</summary>
         public void Validate()
         {
@@ -62,6 +79,9 @@ namespace HumanVision.Demo
                 !Enum.IsDefined(typeof(HumanVisionAccelerationMode), AccelerationMode) || !Enum.IsDefined(typeof(ModelInputQuality), GraphicsInputQuality))
                 throw new ArgumentException("设置版本或输入模式无效。");
             Recognition.Validate(); Camera.Validate(); Video.Validate(); Rtsp.Validate();
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            WindowsVideo?.Validate();
+#endif
             if (!Finite(InputOpenTimeoutSeconds) || InputOpenTimeoutSeconds < 1)
                 throw new ArgumentException("输入启动超时须为至少一秒的有限值。");
             if (!Finite(StatisticsInterval) || StatisticsInterval < .2f || StatisticsInterval > 60 ||

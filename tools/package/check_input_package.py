@@ -46,7 +46,10 @@ def check(root):
                 errors.append('Native payload hash mismatch: ' + relative)
     ndk = Path(os.environ.get('HV_ANDROID_NDK', 'D:/Developer/2022.3.61t4/Editor/Data/PlaybackEngines/AndroidPlayer/NDK'))
     reader = ndk / 'toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readobj.exe'
-    for relative in ('Runtime/Plugins/x86_64/humanvision_input.dll', 'Runtime/Plugins/Android/arm64-v8a/libhumanvision_input.so'):
+    plugins = ['Runtime/Plugins/x86_64/humanvision_input.dll', 'Runtime/Plugins/Android/arm64-v8a/libhumanvision_input.so']
+    if tuple(map(int, manifest['version'].split('-')[0].split('.'))) >= (0, 1, 5):
+        plugins.append('Runtime/Plugins/x86_64/humanvision_winvideo.dll')
+    for relative in plugins:
         path = root / relative
         if not path.is_file():
             errors.append('Missing standalone native input plugin: ' + relative)

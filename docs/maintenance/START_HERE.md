@@ -1,10 +1,15 @@
 # Start here
 
+Optional Windows DX11 video, 2026-12-17. See the
+[RTSP video guide](WINDOWS_RTSP_VIDEO.md) for device selection, transport
+limits, clean builds, local verification and rollback. The signed defaults
+remain in use. Explicit opt-in is required for D3D11VA.
+
 Application integration documentation: [Chinese user guide](../user-guide/README.md)
 contains a code-first walkthrough for a new Unity project, Start initialization,
 skeleton result examples, API semantics and SDK platform evidence. Start with
 [configuration and API](../user-guide/SDK_CONFIGURATION.md). The public Release
-is SDK 0.4.4 / Input 0.1.4. The matching local Android CPU/NPU resources have their own
+is SDK 0.4.5 / Input 0.1.5. The matching local Android CPU/NPU resources have their own
 [deployment guide](../user-guide/LOCAL_ANDROID_CPU_YOLO.md) and verification report.
 Historical measurements do not establish acceptance of a later build.
 
@@ -14,7 +19,7 @@ manual acceptance. The current implementation evidence is in
 
 For Android Vulkan startup or preview failures, start with
 [Android startup and preview](DEBUGGING_GUIDE.md#android-startup-and-preview).
-The [0.4.4 release report](../reports/2026-12-15-v044-release.md) records the device test
+The [0.4.5 release report](../reports/2026-12-17-v045-release.md) records the device test
 conditions and the scope of RK3588 validation.
 
 1. Read this file.

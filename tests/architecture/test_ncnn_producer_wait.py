@@ -24,7 +24,7 @@ class SubmissionBoundaryTests(unittest.TestCase):
         bodies = source[source.index("HV_Result AndroidSession::Run("):source.index("HV_Result AndroidSession::Info(")]
         harness = (ROOT / "tests/architecture/fixtures/ncnn_producer_wait.cpp").read_text()
         (folder / "test.cpp").write_text(harness.replace("// PRODUCTION_BODIES", bodies))
-        built = subprocess.run(["cl", "/nologo", "/std:c++17", "/EHsc", "test.cpp", "/Fe:test.exe"],
+        built = subprocess.run(["cl", "/nologo", "/std:c++17", "/EHsc", "/utf-8", f"/I{ROOT}", "test.cpp", "/Fe:test.exe"],
                                cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if built.returncode:
             raise AssertionError(built.stdout + built.stderr)

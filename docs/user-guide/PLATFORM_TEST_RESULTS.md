@@ -1,5 +1,7 @@
 # 平台测试效果文档
 
+[0.4.5 / Input 0.1.5 验证范围](../reports/2026-12-17-v045-release.md)
+
 [0.4.4 / Input 0.1.4 验证范围](../reports/2026-12-15-v044-release.md)
 
 [0.4.3 / Input 0.1.3 验证范围](../reports/2026-12-14-v043-release.md)

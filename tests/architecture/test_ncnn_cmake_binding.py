@@ -1,13 +1,15 @@
 """CMake must bind imported ncnn/glslang targets to the verified receipt."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-NDK = Path("D:/Developer/2022.3.61t4/Editor/Data/PlaybackEngines/AndroidPlayer/NDK")
+NDK = Path(os.environ.get("HV_ANDROID_NDK") or
+           "D:/Developer/2022.3.61t4/Editor/Data/PlaybackEngines/AndroidPlayer/NDK")
 VS = Path("D:/Microsoft Visual Studio")
 CMAKE = VS / "Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
 NINJA = VS / "Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe"

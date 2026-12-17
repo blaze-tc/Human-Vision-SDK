@@ -9,6 +9,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "runtime/common/pose_lab.h"
+
+namespace detail = humanvision::runtime::detail;
 void check(bool value, const char* reason) { if (!value) { std::cerr << reason << '\n'; std::exit(1); } }
 using HV_Result = int;
 constexpr int HV_OK=0, HV_ERR_INTERNAL=-1, HV_ERR_INVALID_ARGUMENT=-2, HV_ERR_MODEL_LOAD=-3;
@@ -108,6 +111,7 @@ struct Slot {std::unique_ptr<Command>compute=std::make_unique<Command>();int imp
     std::unique_ptr<Extractor>extractor=std::make_unique<Extractor>(),pristine_extractor=std::make_unique<Extractor>();
     std::vector<Mat>gpu_outputs{2},fp32_outputs{2},cpu_outputs{2}; std::vector<std::vector<float>>dense_outputs{2};};
 struct AndroidSession {
+    int lab_precision_=0;
     std::mutex run_mutex_;bool terminal_gpu_fault_=false,gate_mode_=false,detector_role_=false;gpu::ConsumerFrame*active_consumer_=nullptr;
     gpu::Token active_token_;std::array<std::unique_ptr<Slot>,1>slots_;
     struct {uint64_t generation=1;std::array<uintptr_t,1>retained_ahb{1};}generation_;

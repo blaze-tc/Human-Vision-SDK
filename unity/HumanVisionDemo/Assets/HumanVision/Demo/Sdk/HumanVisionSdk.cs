@@ -17,10 +17,29 @@ namespace HumanVision
     public sealed class HumanVisionSdk : MonoBehaviour
     {
         /// <summary>托管 SDK 版本，便于区分实机日志对应的发布包。</summary>
-        public const string Version = "0.4.4";
+        public const string Version = "0.4.5";
         [SerializeField, Tooltip("场景配置资产。留空使用项目默认资产，没有项目默认资产时使用内嵌参数。")]
         private HumanVisionSdkPreset configurationAsset;
         private bool configurationLoaded;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        private WindowsVideoNative windowsVideo;
+        private string windowsFallback;
+        public string WindowsVideoDiagnostics => source is HumanVisionNativeFrameSource video
+            ? video.WindowsStatus() : windowsVideo?.Status ?? windowsFallback ?? "";
+
+        /// <summary>安全切换 Windows 视频设备。新输入失败时恢复上次运行配置，保留失败诊断。</summary>
+        public IEnumerator SwitchWindowsVideo(WindowsVideoSettings requested)
+        {
+            if (Busy || !IsRunning || requested == null || !(source is HumanVisionNativeFrameSource)) yield break;
+            var previous = ActiveConfiguration;
+            var next = previous.Clone();
+            next.WindowsVideo = requested.Clone();
+            yield return Initialize(next);
+            if (State != HumanVisionSdkState.Error || !isActiveAndEnabled) yield break;
+            Debug.LogWarning("Windows 视频切换失败，恢复原配置。" + LastError);
+            yield return Initialize(previous);
+        }
+#endif
         private HumanVisionSdkOptions ConfiguredOptions {
             get {
                 if (!configurationLoaded) {
@@ -397,6 +416,35 @@ namespace HumanVision
             bridge.RuntimeViewCaptureEnabled = RuntimeViewCaptureEnabled;
             bridge.CaptureAnalysisRuntimeViewFrames = CaptureAnalysisRuntimeViewFrames;
             bool initialized;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            if (independent && Application.platform != RuntimePlatform.Android)
+            {
+                var video = candidate.WindowsVideo;
+                windowsFallback = null;
+                if (video.Mode != WindowsVideoAccelerationMode.LegacyCpu && video.Mode != WindowsVideoAccelerationMode.Cpu)
+                {
+                    string strictFailure = null;
+                    try { windowsVideo = new WindowsVideoNative(nativeConfig.NativeSource, video); }
+                    catch (Exception e)
+                    {
+                        if (video.AllowHardwareFallback)
+                        {
+                            windowsFallback = "[HVWin] decoder=cpu transfer=legacy reason=" + e.Message;
+                            Debug.LogWarning(windowsFallback);
+                        }
+                        else strictFailure = e.Message;
+                    }
+                    if (strictFailure != null)
+                    {
+                        yield return StopSdk();
+                        State = HumanVisionSdkState.Error;
+                        Error(strictFailure);
+                        yield break;
+                    }
+                }
+                else windowsFallback = $"[HVWin] origin={video.Origin} mode={video.Mode} decoder=cpu transfer=legacy";
+            }
+#endif
             if (pending != null) {
                 var prepared = pending.Take(); if (ReferenceEquals(initialization, pending)) initialization = null;
                 string attachError = null;
@@ -445,6 +493,9 @@ namespace HumanVision
                     var nativeSource = go.AddComponent<HumanVisionNativeFrameSource>();
                     nativeSource.LiveTimeoutUs = (long)Math.Min(60000, Math.Max(1000, candidate.InputOpenTimeoutSeconds * 1000)) * 1000L;
                     nativeSource.Configure(manager, candidate); source = nativeSource;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+                    nativeSource.ConfigureWindows(windowsVideo, candidate.WindowsVideo, windowsFallback);
+#endif
                 } else switch (candidate.SourceKind) {
                     case InputKind.WebCamera: source = go.AddComponent<WebCameraFrameSource>(); break;
                     case InputKind.Video: source = go.AddComponent<VideoFrameSource>(); break;
@@ -591,6 +642,11 @@ namespace HumanVision
         public IEnumerator Shutdown() => StopSdk();
         private void BeginStop(bool discardCandidate = true)
         {
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            windowsVideo?.Dispose();
+            windowsVideo = null;
+            windowsFallback = null;
+#endif
             stopAfterRetirement = discardCandidate;
             if (discardCandidate) { initialization?.Abandon(); initialization = null; }
             ++operation; pendingResult = 0; matchedColorWindow = acceptResults = sourceFresh = false; sourceId = sourceGeneration = 0;

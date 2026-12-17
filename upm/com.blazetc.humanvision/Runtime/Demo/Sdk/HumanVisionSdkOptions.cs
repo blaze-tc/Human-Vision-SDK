@@ -44,6 +44,10 @@ namespace HumanVision
         /// <summary>仅 Android 独立 RTSP 生效。彩色取图和同帧拍照都使用该预览尺寸。</summary>
         [Tooltip("Android 独立 RTSP 彩色纹理上限，含同帧拍照。Original 保留原画。")]
         public HumanVisionRtspPreviewSize RtspPreviewSize;
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        [Header("Windows 独立 RTSP 视频")]
+        public WindowsVideoSettings WindowsVideo = new WindowsVideoSettings();
+#endif
         /// <summary>保留的选流偏好。SDK 普通 RTSP 原图预览始终使用显式填写的码流地址，不静默替换为较小子码流。</summary>
         public bool AutoSelectRtspStream;
         /// <summary>Windows 默认 CPU；关闭时使用已有 GPU 配置。</summary>
@@ -69,6 +73,9 @@ namespace HumanVision
         public HumanVisionSdkOptions Clone()
         {
             var copy = (HumanVisionSdkOptions)MemberwiseClone();
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            copy.WindowsVideo = WindowsVideo?.Clone() ?? new WindowsVideoSettings();
+#endif
             copy.Recognition = Recognition?.Clone();
             copy.Input = Input == null ? null : JsonUtility.FromJson<DemoModeSettings>(JsonUtility.ToJson(Input));
             return copy;
@@ -83,6 +90,9 @@ namespace HumanVision
                 !Enum.IsDefined(typeof(HumanVisionExecutionPolicy), ExecutionPolicy))
                 throw new ArgumentException("识别配置、输入配置或输入类型无效。");
             Recognition.Validate(); Input.Validate();
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            WindowsVideo?.Validate();
+#endif
             if (ExecutionPolicy == HumanVisionExecutionPolicy.IndependentRequired &&
                 (SourceKind != InputKind.Rtsp || !OpenInputOnInitialize))
                 throw new ArgumentException("IndependentRequired currently requires native RTSP with input startup enabled. Unity video and camera drivers provide asynchronous processing only.");

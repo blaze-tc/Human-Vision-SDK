@@ -21,6 +21,9 @@ namespace HumanVision
         public HumanVisionSdkOptions CreateOptions()
         {
             var value = (options ?? new HumanVisionSdkOptions()).Clone();
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            value.WindowsVideo.Origin = "preset";
+#endif
             value.UseWindowsCpu = value.AccelerationMode == HumanVisionAccelerationMode.Cpu;
             return value;
         }

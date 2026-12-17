@@ -20,6 +20,17 @@ from package_release_snapshot import (file_hashes, sha256, verify_file_closure,
 
 
 class SnapshotGuards(unittest.TestCase):
+    def test_windows_video_is_pinned_to_input_only_from_015(self):
+        previous = packaging.read_json(ROOT / 'tools/package/release-044-authority.json')['native_files']
+        video = PACKAGES[1] + '/Runtime/Plugins/x86_64/humanvision_winvideo.dll'
+        current = {**previous, video: '0' * 64}
+        self.assertEqual(packaging.check_native_set(previous, '0.1.4'), 9)
+        self.assertEqual(packaging.check_native_set(current, '0.1.5'), 10)
+        for files, version in ((current, '0.1.4'), (previous, '0.1.5'),
+                               ({**previous, video.replace('.input/', '/'): '0' * 64}, '0.1.5')):
+            with self.assertRaises(ValueError):
+                packaging.check_native_set(files, version)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)

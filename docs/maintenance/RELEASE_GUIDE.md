@@ -1,5 +1,9 @@
 # Unity 6.7 起的 UPM 发布签名
 
+## v0.4.5 正式版
+
+使用 tools/package/release-045-authority.json。SDK 0.4.5 精确依赖 Input 0.1.5。Windows 新增可选 humanvision_winvideo.dll，原有九个 Windows DLL 和八个 Android 库保持不变。公开发布 RKNN-OFF，本地 RKNN-ON 单独签名，禁止公开上传。详见[升级和回滚说明](../reports/2026-12-17-v045-release.md)。
+
 ## v0.4.4 正式版
 
 使用 `tools/package/release-044-authority.json`。SDK 0.4.4 精确依赖 Input 0.1.4。两包由同一 Unity 组织签名，沿用 0.4.3 和 0.1.3 的原生构建。公开附件仅包含 RKNN-OFF 版。RKNN-ON 同版本替代包仅在本地交付。新项目先导入 Input，再导入 SDK。旧工程同步替换两条引用并复核锁文件及缓存，移除临时热修复。详见[升级说明](../reports/2026-12-15-v044-release.md)。

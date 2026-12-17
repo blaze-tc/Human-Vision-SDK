@@ -63,6 +63,17 @@ class UnityGpuSchedulingTests(unittest.TestCase):
             mirror = demo / path.relative_to(RUNTIME if DEMO in path.parents else PACKAGE)
             self.assertEqual(read(mirror), read(path), path.name)
 
+    def test_windows_video_runtime_mirrors(self):
+        demo = ROOT / "unity/HumanVisionDemo/Assets/HumanVision"
+        for path in (DEMO / "Sdk/HumanVisionSdkPreset.cs", PACKAGE / "Editor/HumanVisionSdkEditor.cs",
+                     DEMO / "Sdk/WindowsVideoSettings.cs", DEMO / "Input/HumanVisionNativeFrameSource.Windows.cs",
+                     PACKAGE / "Editor/WindowsVideoSettingsDrawer.cs", PACKAGE / "Tests/EditMode/WindowsVideoTests.cs"):
+            with self.subTest(path=path.name):
+                mirror = demo / path.relative_to(RUNTIME if DEMO in path.parents else PACKAGE)
+                self.assertEqual(read(mirror), read(path), path.name)
+                if path.name.startswith("WindowsVideo") or path.name.endswith(".Windows.cs"):
+                    self.assertEqual(read(mirror.with_suffix(".cs.meta")), read(path.with_suffix(".cs.meta")))
+
 
 HARNESS = r"""
 class Probe {

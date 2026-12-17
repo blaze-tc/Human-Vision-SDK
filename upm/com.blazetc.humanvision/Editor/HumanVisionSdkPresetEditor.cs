@@ -35,6 +35,9 @@ namespace HumanVision.Editor
             Draw(input, "RtspUrl", "RTSP 地址（可由代码提供）");
             Draw(input, "VideoPath", "视频路径（可由代码提供）");
             Draw(options, "RtspTcp", "RTSP 使用 TCP");
+#if UNITY_EDITOR_WIN
+            Draw(options, "WindowsVideo", "Windows 视频", true);
+#endif
             Draw(options, "RtspPreviewSize", "Android 独立 RTSP 预览上限");
             EditorGUILayout.HelpBox("Original 保留原画。1080p 和 720p 等比缩小彩色纹理，同帧拍照使用相同尺寸。仅在 Android 独立 RTSP 输入时生效，不改变码流和识别尺寸。", MessageType.None);
             Draw(options, "OpenInputOnInitialize", "初始化时打开输入");

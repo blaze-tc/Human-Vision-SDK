@@ -2,6 +2,7 @@
 import difflib
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,7 +13,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools/setup/prepare_ncnn_android.ps1"
-NDK = Path("D:/Developer/2022.3.61t4/Editor/Data/PlaybackEngines/AndroidPlayer/NDK")
+NDK = Path(os.environ.get("HV_ANDROID_NDK") or
+           "D:/Developer/2022.3.61t4/Editor/Data/PlaybackEngines/AndroidPlayer/NDK")
 VS = Path("D:/Microsoft Visual Studio")
 
 
@@ -63,7 +65,7 @@ class NcnnPreparePatchChainTests(unittest.TestCase):
 
     def prepare(self, script, archive):
         return subprocess.run(["pwsh", "-NoProfile", "-File", str(script),
-            "-ArchivePath", str(archive), "-VerifySourceOnly", "-Jobs", "1"],
+            "-AndroidNdk", str(NDK), "-ArchivePath", str(archive), "-VerifySourceOnly", "-Jobs", "1"],
             cwd=script.parents[2], capture_output=True, text=True, encoding="utf-8")
 
     def test_two_patch_chain_reprepare_and_tamper_rejection(self):

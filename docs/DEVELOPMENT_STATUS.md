@@ -1,3 +1,19 @@
+## 2026-12-17 · SDK 0.4.5 / Input 0.1.5 正式发行
+
+本次发行按后续确认纳入可选 Windows DX11 视频通道。旧配置及默认值使用 LegacyCpu。保留候选期压力流花屏、动作与设备验证限制，详见[发行说明](reports/2026-12-17-v045-release.md)。以下 RC6 记录对应发行决策前的测试阶段。
+
+- 以 0.4.4 为基线，SDK 精确锁定 Input 0.1.5。公开通道使用 RKNN-OFF，双后端替代包仅限本地。新增插件为 RC6 验证过的二进制，原有 17 个原生文件逐项核对通过。
+- 执行 `py -3 -B tools/package/package_release_snapshot.py --authority tools/package/release-045-authority.json --verify-only`，核验 793 个文件、425 个 GUID、8 个 Android 库、10 个 Windows 库和 32 个公开运行资源。签名准备使用同一清单及 `--prepare-signing`。签名与回下载证据保留在本轮独立发行目录。
+- 使用本机签名样本执行 `py -3 -B -m unittest discover -s tools/package -p 'test*.py' -v`，74/74 通过。维护测试 25/25 通过。
+
+## 2026-12-17 · Windows 4K RTSP 本地候选 0.4.5-winvideo.6 / Input 0.1.5-winvideo.6
+
+- 本轮仅为开发分支 codex/windows-rtsp-d3d11-1216 上的可选视频通道。[完整实测](reports/2026-12-16-windows-rtsp.md)和[维护与恢复](maintenance/WINDOWS_RTSP_VIDEO.md)记录交付、原始数据和风险。签名版本与 LegacyCpu 默认不变。未提交、未推送、未发布，未出正式 AAR。
+- 复核空目录编译使用 `powershell.exe -NoProfile -File tools/package/build_windows_video_candidate.ps1 -BuildName winvideo-recheck1216 -Jobs 3`，Release 原生 CTest 78/78。另运行 `pwsh -File .codex/winvideo-1216/abi.ps1` 核验原生接口 18/18。实测包使用 fresh6 全新构建产物。运行 `py -3 -B tools/package/windows_video_candidate.py --output .codex/winvideo-1216/rc6` 核验本地归档，安装阶段增加 `--project` 指向业务项目。不要把重新链接的 DLL 混入已测试包。
+- SDK 根目录执行 `./.codex/winvideo-1216/run-unity.ps1 6 sdk`、`./.codex/winvideo-1216/run-input.ps1 6 input`、`./.codex/winvideo-1216/run-input.ps1 6 play` 对应 127、131、18 通过。仓库根运行 `pwsh -File .codex/winvideo-1216/check-pinned.ps1`，隔离的原指定 NDK 与 NCNN 补测见报告。维护回归使用 `py -3 -B -m unittest discover -s tests/maintenance -p 'test*.py' -v`。组件和架构核验使用原发布散列对应的隔离模型，未向开发树添加忽略模型。
+- 20 个主要性能组合，最短 179.53 秒。跨栏王 4K 原画 5 局对 5 局，正式 23.93 / 19.81 / 25.00 FPS，Auto 58.48 / 25.01 / 24.99 FPS，依次为游戏、预览、原生新结果。业务工程恢复正式包和原配置，5,815 个文件零差异。等待压力流精度、动作与身份、AMD 编辑器内核异常、完整客户宿主及 RK3588 设备验收。未放行。
+- 补齐权威 Unity Demo 和 UPM 的源码、元数据及测试同步。原生插件齐备的隔离 Demo 在 6000.7.0f1 下通过 34/34。另跑 `py -3 -B -m unittest discover -s tools/package -p 'test*.py' -v`，使用本机现成签名样本，73/73。参考与调度 49/49，独立运行工具 88/88，维护 25/25。旧 Android 计数测试 7 项缺原始日志，详见本轮报告。最终业务复核另查 763 份备份，散列全部吻合。
+
 ## 2026-12-15 · SDK 0.4.4 与 Input 0.1.4 发布基线
 
 - Unity 6000.7.0f1 同时在 `testables` 启用两包，发现主包两份旧测试脚本的 10 处 `GetInstanceID()` 编译错误。对象复用断言改为比较引用，诊断标识在 6.7 起使用 `GetEntityId()`。设置 `$env:HV_TEST_RUNTIME_ROOT=(Get-Location).Path` 指向含 `profiles/cpu.json` 和 `tests/testdata` 的 SDK 源码根目录，运行 `-runTests -testPlatform EditMode -testFilter "HumanVisionSkeletonObjectTests.LayerReconfigurationRetainsNestedPrefabPoolAndRestoresForegroundMask;HumanVisionSkeletonObjectTests.SixBodiesPoolAllCanonicalMeshPointsAndLineBonesAndReuseThem;NativeLiveAttachmentTests;NativePreviewOwnershipTests;PresentationPoseHistoryTests;HumanVisionIndependentRuntimeTests;NativeLiveFrameConsumerTests"`，120/120 通过，零跳过。

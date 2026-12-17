@@ -1,4 +1,7 @@
 #include "input_internal.h"
+#ifdef HV_WINVIDEO
+#include "windows/video.h"
+#endif
 #include <mutex>
 namespace hvinput {
 // FFmpeg's default global callback can print complete input URLs/userinfo
@@ -76,8 +79,14 @@ void Session::Decode() {
     return;
   }
   r.decoder->thread_count = 2;
+#ifdef HV_WINVIDEO
+  if (!video->Configure(r.decoder,r.format->streams[stream])) return;
+#endif
   result = avcodec_open2(r.decoder, codec, nullptr);
   if (result < 0) {
+#ifdef HV_WINVIDEO
+    video->Fail("avcodec_open2 failed");
+#endif
     SetError("open decoder", result);
     return;
   }
@@ -103,13 +112,20 @@ void Session::Decode() {
     // Drain on send EAGAIN and retry the SAME packet. Never discard arbitrary
     // P/B packets to implement latest-frame: only completed RGBA publications
     // overwrite.
+#ifdef HV_WINVIDEO
+    ++video->packets;
+#endif
     result = avcodec_send_packet(r.decoder, r.packet);
     if (result == AVERROR(EAGAIN)) {
       int drained;
       while (!stop &&
              (drained = avcodec_receive_frame(r.decoder, r.frame)) == 0) {
+#ifdef HV_WINVIDEO
+        if (!video->Process(r.frame,r.scaler,r.format->streams[stream]->time_base,received)) return;
+#else
         Publish(r.frame, r.scaler, r.format->streams[stream]->time_base,
                 received);
+#endif
         av_frame_unref(r.frame);
       }
       if (!stop)
@@ -119,15 +135,26 @@ void Session::Decode() {
     if (stop)
       return;
     if (result < 0) {
+#ifdef HV_WINVIDEO
+      if (video->accelerated && result != AVERROR_INVALIDDATA)
+        video->Fail("hardware decoder rejected packet");
+#endif
       SetError("submit compressed packet", result);
       return;
     }
     while (!stop && (result = avcodec_receive_frame(r.decoder, r.frame)) == 0) {
+#ifdef HV_WINVIDEO
+      if (!video->Process(r.frame,r.scaler,r.format->streams[stream]->time_base,received)) return;
+#else
       Publish(r.frame, r.scaler, r.format->streams[stream]->time_base,
               received);
+#endif
       av_frame_unref(r.frame);
     }
     if (result != AVERROR(EAGAIN) && result != AVERROR_EOF) {
+#ifdef HV_WINVIDEO
+      if (video->accelerated && result != AVERROR_INVALIDDATA) video->Fail("hardware frame receive failed");
+#endif
       SetError("decode frame", result);
       return;
     }

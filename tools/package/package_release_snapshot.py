@@ -157,12 +157,23 @@ def audit_native_dependencies(root):
             offset = int.from_bytes(data[60:64], 'little')
             if data[:2] != b'MZ' or data[offset:offset+4] != b'PE\0\0' or int.from_bytes(data[offset+4:offset+6], 'little') != 0x8664:
                 raise ValueError('Windows platform dependency is not x64 PE: ' + name)
-        if path.name == 'humanvision_input.dll' and any(re.search(r'onnx|ncnn|^humanvision\.dll$', dep, re.I) for dep in dependencies):
+        if path.name in ('humanvision_input.dll', 'humanvision_winvideo.dll') and any(re.search(r'onnx|ncnn|^humanvision\.dll$', dep, re.I) for dep in dependencies):
             raise ValueError('Input Windows inference dependency')
         windows.append({'path': path.relative_to(upm).as_posix(), 'needed': dependencies,
                         'packaged_import_owners': {name: libraries[name.lower()].relative_to(upm).as_posix()
                                                   for name in dependencies if name.lower() in libraries}})
     return {'android': android, 'windows': windows}
+
+
+def check_native_set(native, input_version):
+    # 旧标签仍要求原来的九个 DLL。新增库只能由 Input 的 Win64 插件目录提供。
+    needs_video = tuple(map(int, input_version.split('-')[0].split('.'))) >= (0, 1, 5)
+    video = PACKAGES[1] + '/Runtime/Plugins/x86_64/humanvision_winvideo.dll'
+    windows_count = 10 if needs_video else 9
+    if ((video in native) != needs_video or sum(p.endswith('.so') for p in native) != 8
+            or sum(p.endswith('.dll') for p in native) != windows_count):
+        raise ValueError('Native plugin closure differs for Input ' + input_version)
+    return windows_count
 
 
 def validate_snapshot(root, authority):
@@ -221,8 +232,10 @@ def validate_snapshot(root, authority):
             if data[:2] != b'MZ' or data[offset:offset+4] != b'PE\0\0' or int.from_bytes(data[offset+4:offset+6], 'little') != 0x8664 or 'CPU: x86_64' not in meta:
                 raise ValueError('Expected Windows x64 PE/importer')
     native = authority['native_files']
-    if sum(p.endswith('.so') for p in native) != 8 or sum(p.endswith('.dll') for p in native) != 9:
-        raise ValueError('Expected qualified eight SO/nine DLL closure')
+    windows_count = check_native_set(native, INPUT_VERSION)
+    if set(native) != {name + '/' + rel for name in PACKAGES for rel in observed[name]
+                       if rel.endswith(('.dll', '.so'))}:
+        raise ValueError('Native plugin list differs from the reviewed file set')
     sys.path.insert(0, str(root))
     from tools.models.ncnn.stage_model_input_qualities import validate_runtime
     from check_input_package import check
@@ -240,7 +253,7 @@ def validate_snapshot(root, authority):
             runtime['binding_correction']['hardware_fps_acceptance'] is not False):
         raise ValueError('Native audit/evaluation markers differ')
     return {'result': 'PASS', 'files': sum(map(len, observed.values())), 'guids': count,
-            'android_so': 8, 'windows_dll': 9, 'runtime_index_files': len(runtime['files']),
+            'android_so': 8, 'windows_dll': windows_count, 'runtime_index_files': len(runtime['files']),
             'distribution_qualified': False, 'hardware_fps_acceptance': False,
             'native_dependencies': native_dependencies}
 

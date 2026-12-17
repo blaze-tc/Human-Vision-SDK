@@ -14,6 +14,15 @@ namespace HumanVision.Tests
 {
     public sealed class UnifiedDemoUiTests
     {
+        private static string DiagnosticId(Object component)
+        {
+#if UNITY_6000_7_OR_NEWER
+            return component.GetEntityId().ToString();
+#else
+            return component.GetInstanceID().ToString();
+#endif
+        }
+
         private bool previousIgnore;
         [SetUp] public void Before() { previousIgnore = LogAssert.ignoreFailingMessages; LogAssert.ignoreFailingMessages = true; }
         [TearDown] public void After() { LogAssert.ignoreFailingMessages = previousIgnore; }
@@ -80,7 +89,7 @@ namespace HumanVision.Tests
                 ScreenCapture.CaptureScreenshot(screenshot); deadline = Time.realtimeSinceStartup + 10;
                 while (!File.Exists(screenshot) && Time.realtimeSinceStartup < deadline) yield return null;
                 Assert.That(File.Exists(screenshot), Is.True);
-                File.WriteAllText(screenshot + ".txt", File.ReadAllText("Screenshots/sdk-video.txt") + "; completion result=" + demo.Manager.SourceFrameId + "; completion sequence=" + demo.Manager.ResultSequence + "; canvasRenderer=" + demo.Overlay.GetComponent<CanvasRenderer>().GetInstanceID() + "; overlay=" + demo.Overlay.GetInstanceID());
+                File.WriteAllText(screenshot + ".txt", File.ReadAllText("Screenshots/sdk-video.txt") + "; completion result=" + demo.Manager.SourceFrameId + "; completion sequence=" + demo.Manager.ResultSequence + "; canvasRenderer=" + DiagnosticId(demo.Overlay.GetComponent<CanvasRenderer>()) + "; overlay=" + DiagnosticId(demo.Overlay));
             } else File.WriteAllText("Screenshots/sdk-batch-visual-unavailable.txt", "Functional assertions only: batch GameView screenshot is unavailable. Actual user GameView visual gate remains separate.");
             Click(demo.GetComponentsInChildren<Button>(true).First(button => button.name == "Settings: show / hide"));
             Assert.That(demo.Input.Status.gameObject.activeInHierarchy, Is.True); Assert.NotNull(demo.Input.Preview.texture);
